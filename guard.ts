@@ -32,7 +32,7 @@ import { markForcedAsk } from "./core/forced-ask.js"
 import { ADVICE_TOOL } from "./core/swarm-policy.js"
 import { ownedPIDs, rootOfSession } from "./core/plan-processes.js"
 import { BUTLER_AGENT_ID } from "./core/voice/butler.js"
-import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
+import { defaultLearnedSkillsDir, defaultProjectsDir, defaultWikiDir, projectSkillPatterns, LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
   GuardReport,
@@ -63,8 +63,13 @@ const ADVISOR_TOOL = "apex_advisor_decide"
  * librarian no escriben) y `fallback: "keep"` deja intacto lo que decida el host.
  * `apex_guard_report` solo se ofrece cuando el usuario escribe sus propias reglas.
  */
-export function createDefaultGuardConfig(wikiDir: string = defaultWikiDir()): GuardConfigShape & { enabled: boolean } {
+export function createDefaultGuardConfig(
+  wikiDir: string = defaultWikiDir(),
+  skillsDir: string = defaultLearnedSkillsDir(),
+  projectsDir: string = defaultProjectsDir(),
+): GuardConfigShape & { enabled: boolean } {
   const wikiRoot = wikiDir.replace(/\/+$/, "")
+  const skillsRoot = skillsDir.replace(/\/+$/, "")
   return {
     enabled: false,
     mode: "enforce",
@@ -94,10 +99,12 @@ export function createDefaultGuardConfig(wikiDir: string = defaultWikiDir()): Gu
         { action: LIBRARIAN_LEARN_TOOL, effect: "allow", origin: "default" },
         // Consolidación de la wiki (learn.ts): solo dentro de un pase vigente, lo comprueba la tool.
         { action: LIBRARIAN_REWRITE_TOOL, effect: "allow", origin: "default" },
-        // Read access to the configured wiki dir (`advisor.learn.wiki.dir`, default `defaultWikiDir()`).
-        // La raíz de la wiki y lo que hay debajo: `/**` no casa con la raíz misma.
+        // Read access to the configured wiki dir (`advisor.learn.wiki.dir`, default `defaultWikiDir()`) and, since 2.5.4, to
+        // apex's learned skills folder and each project's learned skills (`<config>/project/<id>/skills/learned-…`): an update
+        // starts from the skill's current text.
+        // La raíz de cada carpeta y lo que hay debajo: `/**` no casa con la raíz misma.
         ...["read", "glob", "grep", "list", "external_directory"].flatMap((action) =>
-          [`${wikiRoot}/**`, wikiRoot].map((resource) => ({
+          [`${wikiRoot}/**`, wikiRoot, `${skillsRoot}/**`, skillsRoot, ...projectSkillPatterns(projectsDir)].map((resource) => ({
             action,
             resource,
             effect: "allow" as const,

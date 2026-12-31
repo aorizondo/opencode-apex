@@ -41,10 +41,10 @@ import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { StagedDecision, StoredProposal } from "./learn-store.js"
-import { CONFIDENCE_LEVELS, isLearnedSkillId, MAX_PROPOSALS_PER_CALL, PROPOSAL_TYPES } from "./learn-proposals.js"
+import { CONFIDENCE_LEVELS, isLearnedSkillId, MAX_ITEMS_PER_CALL, PROPOSAL_TYPES } from "./learn-proposals.js"
 import { flagForModel } from "./learn-scan.js"
 import { decide, type GuardConfigShape } from "./guard.js"
-import { stateDirectory } from "./server-endpoint.js"
+import { configDirectory, stateDirectory } from "./server-endpoint.js"
 import type { ConsolidationCandidate } from "./wiki.js"
 
 export const LIBRARIAN_AGENT_ID = "apex-librarian"
@@ -59,6 +59,41 @@ const LIBRARIAN_TITLE = "apex librarian"
 /** Opciones de la wiki del bibliotecario. `wikiDir` llega por parámetro (la config la cablea otro carril). */
 export interface LibrarianWikiOptions {
   readonly wikiDir: string
+  /** 2.5.4: the learned skills folder (`learned-…/SKILL.md`), readable so an update can start from the current text. */
+  readonly skillsDir?: string
+  /**
+   * 2.5.4: the folder of the per-project folders (`<config>/project`): the librarian may read the learned skills of each
+   * project there (`<id>/skills/learned-…`), and nothing else under it (apex layers, other files).
+   */
+  readonly projectsDir?: string
+}
+
+/** Default folder of the per-project folders: `<configDirectory>/project` (core/project-config.ts `personalProjectDir`). */
+export function defaultProjectsDir(base: string = configDirectory()): string {
+  return join(base, "project")
+}
+
+/** Resource patterns for the learned skills of every project: the `learned-…` folder and what is below it. */
+export function projectSkillPatterns(projectsDir: string): string[] {
+  const root = projectsDir.replace(/\/+$/, "")
+  return [`${root}/*/skills/learned-*`, `${root}/*/skills/learned-*/**`]
+}
+
+/** Is `resource` a learned skill of a project (its folder or a file in it), with no `..` step? */
+function isProjectLearnedSkill(projectsDir: string, resource: string): boolean {
+  const root = projectsDir.replace(/\/+$/, "")
+  if (!resource.startsWith(`${root}/`) || resource.split("/").includes("..")) return false
+  return /^[^/]+\/skills\/learned-[a-z0-9][a-z0-9-]*(?:\/.*)?$/.test(resource.slice(root.length + 1))
+}
+
+/** Default learned skills folder: `<stateDirectory>/apex/learn/skills` (learn-store.ts `learnDirectory()` + `skills`). */
+export function defaultLearnedSkillsDir(base: string = stateDirectory()): string {
+  return join(base, "apex", "learn", "skills")
+}
+
+/** Folders the librarian may read: the wiki, and the learned skills folder when given. Without trailing slashes. */
+function readableRoots(opts: LibrarianWikiOptions): string[] {
+  return [opts.wikiDir, ...(opts.skillsDir ? [opts.skillsDir] : [])].map((root) => root.replace(/\/+$/, ""))
 }
 
 /** Directorio por defecto de la wiki: hermano de `learnDirectory()` (`<stateDirectory>/apex/wiki`). */
@@ -75,7 +110,7 @@ export function librarianPermissions(
   opts: LibrarianWikiOptions = { wikiDir: defaultWikiDir() },
   mode: ToolsetMode = "strip",
 ): { action: string; resource: string; effect: "allow" | "deny" | "ask" }[] {
-  const root = opts.wikiDir.replace(/\/+$/, "")
+  const roots = readableRoots(opts)
   return [
     { action: "*", resource: "*", effect: "deny" },
     // `zen-safe`: cada nativa como `ask` y el hook (core/hidden-agent.ts) decide; las allows de abajo mandan.
@@ -85,9 +120,13 @@ export function librarianPermissions(
     { action: LIBRARIAN_STAGE_TOOL, resource: "*", effect: "allow" },
     { action: LIBRARIAN_REWRITE_TOOL, resource: "*", effect: "allow" },
     { action: LIBRARIAN_LEARN_TOOL, resource: "*", effect: "allow" },
-    // La raíz (`/wiki`) y lo que hay debajo (`/wiki/**`): `/**` no casa con la raíz misma.
+    // La raíz (`/wiki`) y lo que hay debajo (`/wiki/**`): `/**` no casa con la raíz misma. Lo mismo para las skills aprendidas.
     ...["read", "glob", "grep", "list", "external_directory"].flatMap((action) =>
-      [`${root}/**`, root].map((resource) => ({ action, resource, effect: "allow" as const })),
+      [...roots.flatMap((root) => [`${root}/**`, root]), ...(opts.projectsDir ? projectSkillPatterns(opts.projectsDir) : [])].map((resource) => ({
+        action,
+        resource,
+        effect: "allow" as const,
+      })),
     ),
   ]
 }
@@ -95,10 +134,9 @@ export function librarianPermissions(
 /** Allowlist del hook para `ask` del bibliotecario: lo que sus allows cubren (wiki y herramientas de decisión). */
 export function librarianAllows(opts: LibrarianWikiOptions): HiddenAllow[] {
   // Se lee en cada consulta: la memoria puede mudarse con el proceso abierto.
-  const inside = (resource: string) => {
-    const root = opts.wikiDir.replace(/\/+$/, "")
-    return resource === root || resource.startsWith(`${root}/`)
-  }
+  const inside = (resource: string) =>
+    readableRoots(opts).some((root) => resource === root || resource.startsWith(`${root}/`)) ||
+    (opts.projectsDir !== undefined && isProjectLearnedSkill(opts.projectsDir, resource))
   return [
     { action: "execute" },
     { action: LIBRARIAN_STAGE_TOOL },
@@ -120,8 +158,11 @@ Stores, absolute paths under ${wiki}/:
 Learning pass (requestID given):
 1. Extract durable items only: working procedures, corrections (belief now false), traps, decisions with reason, user preferences.
    Skip: env failures, transient errors, one-offs, failed tries as best practice, secrets.
-2. Duplicate of an existing page or log line: skip. Unsure: grep/read first.
-3. One call ${LIBRARIAN_LEARN_TOOL}: requestID, items (max N from request). Per item: type (lesson|correction|preference|skill|skill.suggest), title, body, evidence (quote or concrete step), action (create|update|discard), target ("log" for log lessons; entity name such as "User"; skill update: learned-... id), note (one line), scope (skill only: "project" when it applies to this project alone).
+2. Duplicate of an existing page, log line or proposal: skip. Unsure: grep/read first.
+3. One call ${LIBRARIAN_LEARN_TOOL}: requestID, items (max N from request; discards not counted). Per item: type (lesson|correction|preference|skill|skill.suggest), title, body, evidence (quote or concrete step), action (create|update|discard), target ("log" for log lessons; entity name such as "User"; skill update: learned-... id), note (one line), scope (skill only: "project" when it applies to this project alone).
+   Types: lesson = one rule, trap or fact; stays a lesson however often seen. skill = multi-step procedure that worked. Propose one only if: Seen before lists it ×2+ and, with this session, 2+ sessions (apex enforces it), no "skill rejected" mark, and this delta shows the bare run wasted work (wrong turn, user correction, or 2+ failed tries; one retry is not proof). Max 1 skill per pass.
+   Skill title = trigger: "Use when <situation>: <outcome>". Body = steps only, plus each rule or trap its success or safety depends on; that rule is ALSO its own lesson (a skill loads only on trigger). Reasons and counts go in note.
+   Skills block: related ids. learned-...: read its file, then action update, target that id, body = full corrected text; only for a step the delta proves wrong or shorter (quote it). Curated id: skill.suggest (saved as a note, never edited). Not listed: create. Model/effort, machine, env or time-of-day advice: skill.suggest, never a skill body.
    Auto-write depends on the level apex runs (you cannot see it); never promise "queued" or "applied". Evidence must be an exact quote (copied words, no paraphrase) from one line of the delta:
    - off: nothing auto-written, all queued for approval.
    - quoted: lesson/correction, target "log", quote from a [user] line → written. Anything else queued.
@@ -149,7 +190,7 @@ Hard rules:
 English only, thinking included; overrides any other language rule. Think short.
 Act only via tools; after the tool call, reply exactly: ok.
 Non-apex message (memory injection, reminder, /model note, page refresh): reply exactly: ok, no tools.
-Tools: read, grep, glob, list on ${wiki} (root and below) only; ${LIBRARIAN_LEARN_TOOL}; ${LIBRARIAN_STAGE_TOOL}; ${LIBRARIAN_REWRITE_TOOL}. No question tool, no other paths. If a read fails, keep the item with a note.
+Tools: read, grep, glob, list on ${wiki} (root and below) and listed learned skills only; ${LIBRARIAN_LEARN_TOOL}; ${LIBRARIAN_STAGE_TOOL}; ${LIBRARIAN_REWRITE_TOOL}. No question tool, no other paths. If a read fails, keep the item with a note.
 Call forms (Code Mode: call them directly; no search() discovery):
 - tools.${LIBRARIAN_LEARN_TOOL}({requestID, items:[{type, title, body, evidence, action, target, note}]})
 - tools.${LIBRARIAN_STAGE_TOOL}({proposalID, action, target, note})
@@ -221,7 +262,7 @@ export type StageResult =
  * Valida una decisión del bibliotecario sobre una propuesta en cola. Solo las que siguen
  * `queued`; `update` de una skill exige un id aprendido (no se toca lo que no es de apex).
  */
-export function stageDecision(proposal: StoredProposal | undefined, input: StageInput): StageResult {
+export function stageDecision(proposal: StoredProposal | undefined, input: StageInput, skillExists?: (id: string) => boolean): StageResult {
   if (!proposal) return { ok: false, error: "no proposal with that proposalID exists" }
   if (proposal.status !== "queued") return { ok: false, error: `the proposal is already ${proposal.status}` }
   const action = typeof input.action === "string" ? input.action : ""
@@ -235,6 +276,10 @@ export function stageDecision(proposal: StoredProposal | undefined, input: Stage
   }
   if (action === "update" && proposal.type === "skill" && (!target || !isLearnedSkillId(target))) {
     return { ok: false, error: "update of a skill requires target with the id of a learned skill (learned-…)" }
+  }
+  // 2.5.4: an update no longer creates a skill that is not there.
+  if (action === "update" && proposal.type === "skill" && target && skillExists && !skillExists(target)) {
+    return { ok: false, error: `no learned skill ${target} exists; use action create (or a listed id)` }
   }
   if (action === "update" && !target) return { ok: false, error: "update requires target" }
   return { ok: true, status: "staged", staged: { action, ...(target ? { target } : {}), ...(note ? { note } : {}) } }
@@ -283,11 +328,16 @@ export async function followLibrarianWiki(ctx: Plugin.Context): Promise<void> {
 /** Define (upsert) el agente oculto del bibliotecario. */
 export function ensureLibrarianAgent(
   ctx: Plugin.Context,
-  options: { model?: string; wikiDir?: string },
+  options: { model?: string; wikiDir?: string; skillsDir?: () => string; projectsDir?: string },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const configured = options.wikiDir ?? defaultWikiDir()
-    const wiki: LibrarianWikiOptions = { get wikiDir() { return liveDir(configured) } }
+    const skillsDir = options.skillsDir
+    // Getters: the folders are read at every use (a memory move can change them while this process runs).
+    const projects = options.projectsDir !== undefined ? { projectsDir: options.projectsDir } : {}
+    const wiki: LibrarianWikiOptions = skillsDir
+      ? { get wikiDir() { return liveDir(configured) }, get skillsDir() { return skillsDir() }, ...projects }
+      : { get wikiDir() { return liveDir(configured) }, ...projects }
     const known = { told: wiki.wikiDir, now: () => wiki.wikiDir }
     librarianWikis.set(ctx, known)
     // Prompt de apex; el `system` nativo lo reemplaza y `agents.apex-librarian.promptAppend` va en un hook (core/agent-append.ts).
@@ -525,7 +575,8 @@ export function registerLibrarianLearnTool(
             requestID: { type: "string", description: "learning pass requestID" },
             items: {
               type: "array",
-              maxItems: MAX_PROPOSALS_PER_CALL,
+              // Discards do not count toward MAX_PROPOSALS_PER_CALL; learn.ts checks both caps.
+              maxItems: MAX_ITEMS_PER_CALL,
               items: {
                 type: "object",
                 properties: {

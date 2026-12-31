@@ -359,11 +359,39 @@ characters) and the proposals still queued. The advisor is not involved. Nothing
 breaker is open. `advisor.learn.enabled: false` turns it off (and recall with it). Keep `afterIdleMinutes` below
 `idleCompact.afterMinutes`: the review must run before an idle compaction.
 
-**One pass.** The librarian reads the transcript as data and calls `apex_librarian_learn` once, with at most 5 items. Queued
-proposals are offered in the same pass, at most 5, oldest first. Each item has a `type`, `title`, `body`, `evidence`, an `action`
-(`create`, `update` or `discard`) and a `target`. Every item is scanned first: a secret (a `[SECRET:…]` marker, or anything
-redaction finds) or too long text is **rejected**; invisible Unicode, `curl … | sh` or sending data to a host is kept **with a
-warning** shown in the approval form. A `preference` needs your literal quote in `evidence`.
+**One pass.** The librarian reads the transcript as data and calls `apex_librarian_learn` once, with at most 5 items to keep
+(discards do not count; 10 items in all). Queued proposals are offered in the same pass, at most 5, oldest first. Each item has a
+`type`, `title`, `body`, `evidence`, an `action` (`create`, `update` or `discard`) and a `target`. Every item is scanned
+first: a secret (a `[SECRET:…]` marker, or anything redaction finds) or too long text is **rejected**; invisible Unicode,
+`curl … | sh` or sending data to a host is kept **with a warning** shown in the approval form. A `preference` needs your
+literal quote in `evidence`. Each rejected item writes one line to the plugin log (`[apex.learn] item rejected:` with the
+requestID, type, title up to 80 characters and reason; never the body or evidence). For a secret it also names the fields that
+held it (`secretIn=title,body`), and a secret in the title shows as its kind only, such as `[secret:github-pat]`; when apex
+cannot reduce it to that, the title is withheld.
+
+**Repeats are counted by apex.** A new item of the same type whose title shares at least 60% of its words with a proposal still
+waiting (after lowercase, punctuation and stopwords are dropped) is not added again: apex records the session and the date on the
+waiting proposal instead, and the reply says `seen again`. A skill that already waits is folded the same way, before the skill
+threshold, so it does not count against the pass or the waiting skills. An `update` of a skill folds only into the same update (same
+skill, same text); a different one is its own row. A `correction` is never folded. Negation and order
+words (not, no, never, without, before, after, sin, nunca, antes, después) are kept, and two titles that differ in them never
+match: "Do not use X" and "Use X" are two items. Archived proposals still count. Each pass carries up to 8 lines (about 800 characters) such as
+`Seen before: "<title>" ×4 · 3 sessions · 12-02..12-28 · skill rejected 12-20`: occurrences, distinct sessions, first and last
+date, and a rejection of yours, which marks the line but does not count. `/learn-show <id>` shows the same count.
+
+**Lessons and skills.** A single rule, trap or fact is a `lesson`, however often it comes back. A `skill` is a multi-step
+procedure that worked, and apex enforces the threshold in code: a skill `create` needs at least **3 occurrences in at least 2
+sessions** (this one included) and no rejected skill on the same title; otherwise it is kept as a lesson with the reason in its
+note. At most 1 skill per pass and 3 skill proposals waiting at once; the ones over the limit are kept as lessons too. The
+librarian is also told to propose a skill only when the run without it wasted work (a wrong turn, your correction, or two or more
+failed tries; one retry is not proof).
+A skill's title is its trigger ("Use when …: …"), and its body holds the steps plus every rule its success or safety depends on;
+such a rule is also kept as its own lesson, because a skill loads only when it triggers. Each pass lists the related skills: the
+learned ones with uses, last use and file path, and the curated ones marked `curated`. The librarian may read the learned skills
+folder, so an `update` starts from the current text and carries the full corrected body. An `update` whose skill does not exist
+is rejected; it never creates one. Where the skill lives (the project's own skills or apex's store) is settled when the update is
+recorded and kept on the proposal, so the approval writes to the same place, with or without `scope`. A change to a curated skill, and any advice about model or effort, machine, environment or time
+of day, is a `skill.suggest`: saved as a note, never written into a skill.
 
 **Auto-written: the levels.** `advisor.learn.autoApply` is `"off"`, `"quoted"` (default) or `"wiki"` (the old booleans: `true` is
 `quoted`, `false` is `off`). At every level a redaction engine must exist, `advisor.learn.wiki.apply` must be on, and the scanner
@@ -395,14 +423,22 @@ trustworthy. Keep `quoted` if you do not want that.
 
 **The librarian.** Passes and accepted proposals go to `apex-librarian`, a hidden agent with one session per server. It writes
 nothing itself: its only tools are `execute` and the decision tools (`apex_librarian_learn`, `apex_librarian_stage`,
-`apex_librarian_rewrite`), plus read access under the wiki folder (`advisor.learn.wiki.dir`, `<state>/apex/wiki` by default).
+`apex_librarian_rewrite`), plus read access under the wiki folder (`advisor.learn.wiki.dir`, `<state>/apex/wiki` by default)
+the learned skills folder (`<state>/apex/learn/skills`) and each project's learned skills
+(`<config>/project/<id>/skills/learned-…`, nothing else in those folders; also in the guard's built-in rules). With `memory.store: "opencode"` the skills live in OpenCode's
+skills folder; the guard's built-in rules do not cover that folder yet, so with the guard on the librarian cannot read them there.
 Its session is replaced after `advisor.librarian.rotateAfterPasses` (20) passes, never during a consolidation pass.
 
-**Approval.** `/learn-pending` opens a form listing the staged proposals with type, action, evidence and warnings. What you
-tick is saved; the rest is rejected. Nothing is ticked by default. A learned skill is written to
+**Approval.** `/learn-pending` opens a form listing the staged proposals with type, action, evidence and warnings, ranked:
+skills first, then the items seen in the most sessions, then the most recently seen; it says how many it shows of how many wait.
+What you tick is saved; the rest is rejected. Nothing is ticked by default. A learned skill is written to
 `<state>/apex/learn/skills/learned-…/SKILL.md`, with the previous version copied first. When `wiki.apply` is on, approved
 lessons, preferences and corrections are written to the wiki; with it off they are delivered to the session of origin as an
 instruction to save them with your own tools.
+
+The same list, all of it, is in the workbench's Proposals tab, where each proposal is approved or rejected through the same
+path ([WORKBENCH.md](WORKBENCH.md#proposals)). A learning pass that leaves new pending proposals sends one `learn.pending`
+event with counts only; the Desktop and Web window turns it into one system notification, at most one every 30 minutes.
 
 **Undo.** `/learn-rollback last` undoes the newest write apex made. `/learn-rollback wiki` does the same for the wiki only,
 `/learn-rollback learned-<name>` for one skill, and `/learn-rollback prop_<id>` for everything one proposal wrote. Before
@@ -410,7 +446,14 @@ removing a log entry apex copies the log to `<state>/apex/learn/backups/log/<tim
 `backups/entities/<time>/`. Each undo is recorded in `ledger.jsonl`. Entries written before the source record existed cannot be
 guessed: apex says they must be removed by hand and carries on. Library writes made by your own session cannot be undone.
 
-**Commands.** `/learn-pending`, `/learn-show <id>`, `/learn-approve <id|all>`, `/learn-reject <id|all>`,
+**Expiry.** A waiting proposal not seen again for 30 days moves to `<state>/apex/learn/proposals-archive.json`; nothing is
+deleted. It happens when `/learn-pending` runs, at each learning pass (after work, a document and the daily pass) and at the
+nightly pass, writes one plugin-log line, and `/learn-pending` shows how many expired and how many are archived.
+`/learn-pending restore <id|all>` brings them back, each id once, and the 30 days start again. A damaged archive file is never
+read as empty and written over: apex keeps a copy at `proposals-archive.json.corrupt`, and expiry and restore change nothing
+until the file is repaired or removed.
+
+**Commands.** `/learn-pending [restore <id|all>]`, `/learn-show <id>`, `/learn-approve <id|all>`, `/learn-reject <id|all>`,
 `/learn-rollback <prop_id|skill id|wiki|last>`, `/learn-promote <id> [--force]` (copies a learned skill to
 `advisor.learn.promote.dir`). `/learn-approve all` skips flagged proposals and skill proposals and says how many; approve those
 by id after reading them in `/learn-show`.
@@ -422,11 +465,16 @@ by id after reading them in `/learn-show`.
 - **Before and after compaction** (`beforeCompact`, `afterCompact`): ask the agent to save what matters before an idle
   compaction (waits up to 3 minutes), and list what was pending for memory in a summary.
 - **Daily pass** (`advisor.learn.daily`): once a day, from 03:00 local, the librarian reviews up to 8 sessions it has not
-  processed, with at most 60000 characters of transcript. Skipped when OpenCode's home memory is on.
+  processed, with at most 60000 characters of transcript. Skipped when OpenCode's home memory is on. When the computer was off
+  at that hour, it runs once soon after OpenCode starts (or when the librarian is free), however many days were missed, and its
+  log line says `catch-up`.
 - **Consolidation** (`advisor.learn.consolidate`): every 24 hours at most, and only if the wiki changed, the librarian merges
   duplicates and trims pages to 25 lines.
 - **Nightly pass** (`advisor.librarian.nightly`, **off**): a cron that marks unused learned skills `stale` (14 days) or `archived`
-  (30 days). It deletes nothing and skips pinned skills (`/learn-pin <id>`, `/learn-unpin <id>`).
+  (30 days). It deletes nothing and skips pinned skills (`/learn-pin <id>`, `/learn-unpin <id>`). Its last run is kept in
+  `<state>/apex/learn/nightly.json`: when the computer was off at the cron time, the pass runs once within a minute of the next
+  start, never once per missed night and never twice across OpenCode windows, and its log line says `catch-up`. The first time
+  it is on, it only runs at the cron time.
 
 ## Helper sessions
 

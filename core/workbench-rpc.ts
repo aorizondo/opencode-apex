@@ -17,6 +17,8 @@ import { maintHandlers } from "./wb-maint-rpc.js"
 import { memoryHandlers } from "./wb-memory-rpc.js"
 import { planHandlers, type PlanDeps } from "./wb-plan-rpc.js"
 import { proposalsHandlers, type ProposalsDeps } from "./wb-proposals-rpc.js"
+import { learnHandlers, type LearnRpcDeps } from "./wb-learn-rpc.js"
+import { setLearnPendingSink } from "./learn-bridge.js"
 import { usageHandlers } from "./wb-usage-rpc.js"
 import { voiceHandlers } from "./wb-voice-rpc.js"
 import { callHandlers, type LiveCallParts } from "./wb-voice-call-rpc.js"
@@ -318,11 +320,14 @@ export function setWorkbenchSinks(emit: (name: string, data: Record<string, unkn
   emittersOf().add(entry)
   setMemoryUpdatedSink((data) => publishWorkbench("memory.updated", { ...data }))
   setMaintAlertSink((data, dir) => publishWorkbench("maint.alert", data, dir))
+  // learn.pending (learn.ts, one per learning pass that left new pending proposals): counts only, to every emitter.
+  setLearnPendingSink((counts) => publishWorkbench("learn.pending", { ...counts }))
   return () => {
     emittersOf().delete(entry)
     if (emittersOf().size === 0) {
       setMemoryUpdatedSink(undefined)
       setMaintAlertSink(undefined)
+      setLearnPendingSink(undefined)
     }
   }
 }
@@ -366,6 +371,8 @@ export interface WorkbenchDeps {
   memory?: MemoryScope
   /** Overrides of the proposals deps. Unset: the safe defaults (manual, no adapters). */
   proposals?: Partial<ProposalsDeps>
+  /** Overrides of the learn proposals deps (core/wb-learn-rpc.ts). Unset: the learn store and this process's controller. */
+  learn?: Partial<LearnRpcDeps>
   /** Wiki and memory dirs of memory.*. Unset: the apex state directory (core/memory-admin.ts defaultAdminDeps). */
   memoryAdmin?: MemoryAdminDeps
   /** The `usage` block of this plugin instance. Unset: the defaults. */
@@ -405,6 +412,7 @@ export function workbenchHandlers(deps: WorkbenchDeps, enabled: () => boolean): 
     ...maintHandlers(deps.directory ?? ""),
     ...memory,
     ...proposalsHandlers(deps.proposals),
+    ...learnHandlers({ ...(deps.directory !== undefined ? { directory: () => deps.directory } : {}), ...deps.learn }),
     ...voiceHandlers(deps.voice),
     ...callHandlers(deps.voice, () => publishWorkbench("call.changed", {}), { ...deps.voiceCall, announce: (name, data) => publishWorkbench(name, data) }),
   }

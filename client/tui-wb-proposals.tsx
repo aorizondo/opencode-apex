@@ -1,10 +1,14 @@
 /**
- * TUI proposals tab of the workbench (WORKBENCH.md §3 W13). Lists the proposals of the envelope store (D10) with kind,
- * mode, ceiling, evidence, diff, status and watch window, and approves, rejects or reverts the one under the cursor.
+ * TUI proposals tab of the workbench (WORKBENCH.md §3 W13). Two views, switched with `l`:
+ *   - Learned from your sessions (2.5.4, the first view): the pending learn proposals (`learn.list`), ranked as
+ *     `/learn-pending` ranks them, with type, title, sightings, body and evidence; `a` approves (asks first) and `x`
+ *     rejects through the learn controller (`learn.decide`). The TUI never writes the learn store.
+ *   - Workbench changes: the proposals of the envelope store (D10) with kind, mode, ceiling, evidence, diff, status and
+ *     watch window; approves, rejects or reverts the one under the cursor.
  *
- *   - Reads `proposals.list` and `settings.get` (`workbench.autonomy`) on show and on `proposals.updated`.
+ *   - Reads `learn.list`, `proposals.list` and `settings.get` (`workbench.autonomy`) on show and on `proposals.updated` or `learn.pending`.
  *   - Approve and revert ask first (dialog.confirm). Reject is immediate.
- *   - Keys: ↑/↓ or j/k move · a approve · x reject · v revert · f status filter · g kind filter · r reload.
+ *   - Keys: ↑/↓ or j/k move · a approve · x reject · v revert · f status filter · g kind filter · l view · r reload.
  *   - Every server reply is shown as its words; a refusal is a notice, not a crash.
  *
  * The pure helpers below are copies of gui/wb-proposals.ts: this build cannot import gui/ (client/build.mjs only rewrites
@@ -66,6 +70,52 @@ function toItem(value: unknown): ProposalItem | undefined {
     watch: watch && typeof watch.until === "number" ? { until: watch.until, revertProposed: watch.revertProposed === true } : null,
     ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
   }
+}
+
+const LEARN_TYPES = ["skill", "skill.suggest", "lesson", "preference", "correction"] as const
+type LearnType = (typeof LEARN_TYPES)[number]
+
+/** One pending learn proposal as `learn.list` returns it (copy of gui/wb-learn-model.ts). */
+interface LearnItem {
+  id: string
+  type: LearnType
+  title: string
+  body: string
+  evidence: string
+  flags: string[]
+  sightings: { count: number; sessions: number; first: number; last: number }
+}
+
+const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
+
+/** Parses one learn item. Anything that is not a pending learn proposal is dropped. */
+function toLearnItem(value: unknown): LearnItem | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const v = value as Record<string, unknown>
+  if (typeof v.id !== "string" || typeof v.title !== "string" || !(LEARN_TYPES as readonly unknown[]).includes(v.type)) return undefined
+  const s = v.sightings && typeof v.sightings === "object" ? (v.sightings as Record<string, unknown>) : {}
+  const created = num(v.createdAt)
+  return {
+    id: v.id,
+    type: v.type as LearnType,
+    title: v.title,
+    body: typeof v.body === "string" ? v.body : "",
+    evidence: typeof v.evidence === "string" ? v.evidence : "",
+    flags: Array.isArray(v.flags) ? v.flags.filter((flag): flag is string => typeof flag === "string") : [],
+    sightings: { count: Math.max(1, num(s.count, 1)), sessions: Math.max(1, num(s.sessions, 1)), first: num(s.first, created), last: num(s.last, created) },
+  }
+}
+
+/** Where a learn item was seen, in words. */
+function seenText(item: LearnItem): string {
+  const s = item.sightings
+  if (s.count <= 1) return t("proposals.learn.seenOnce", { date: formatDateTime(LOCALE, s.first) })
+  return t("proposals.learn.seenMany", {
+    times: sayCount(say, LOCALE, "proposals.learn.times", s.count),
+    sessions: sayCount(say, LOCALE, "proposals.learn.sessions", s.sessions),
+    first: formatDateTime(LOCALE, s.first),
+    last: formatDateTime(LOCALE, s.last),
+  })
 }
 
 /** The list filter: status and kind, each `all` to leave it open. */
@@ -148,15 +198,28 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
   const [kind, setKind] = createSignal<ProposalFilter["kind"]>("all")
   const [cursor, setCursor] = createSignal(0)
   const [busy, setBusy] = createSignal(false)
+  const [view, setView] = createSignal<"learn" | "changes">("learn")
+  const [learnItems, setLearnItems] = createSignal<LearnItem[]>([])
+  const [learnError, setLearnError] = createSignal<string | undefined>(undefined)
 
   let alive = true
 
   const visible = () => filterProposals(items(), { status: status(), kind: kind() })
-  const selected = (): ProposalItem | undefined => visible()[Math.min(cursor(), Math.max(visible().length - 1, 0))]
+  const rows = (): number => (view() === "learn" ? learnItems().length : visible().length)
+  const at = (): number => Math.min(cursor(), Math.max(rows() - 1, 0))
+  const selected = (): ProposalItem | undefined => (view() === "changes" ? visible()[at()] : undefined)
+  const selectedLearn = (): LearnItem | undefined => (view() === "learn" ? learnItems()[at()] : undefined)
 
   const load = async (): Promise<void> => {
-    const [list, settings] = await Promise.all([host.call("proposals.list", {}), host.call("settings.get", { scope: "global" })])
+    const [learn, list, settings] = await Promise.all([host.call("learn.list", {}), host.call("proposals.list", {}), host.call("settings.get", { scope: "global" })])
     if (!alive) return
+    if (typeof learn.error === "string") {
+      setLearnError(learn.error)
+      setLearnItems([])
+    } else {
+      setLearnError(undefined)
+      setLearnItems((Array.isArray(learn.items) ? learn.items : []).map(toLearnItem).filter((item): item is LearnItem => item !== undefined))
+    }
     setAutonomy(autonomyOf(settings))
     if (typeof list.error === "string") {
       setError(list.error)
@@ -188,15 +251,32 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
     await load()
   }
 
+  /** Approve (asks first) or reject one learn proposal through the learn controller. The reply is the controller's words. */
+  const decideLearn = async (decision: "approve" | "reject", item: LearnItem): Promise<void> => {
+    if (decision === "approve") {
+      const sure = await ctx.ui.dialog.confirm({
+        title: t("proposals.learn.approveTitle", { type: t(`proposals.learn.type.${item.type}`) }),
+        message: `${item.title}\n\n${item.body.slice(0, 1200)}\n\n${t("proposals.learn.approveNote")}`,
+        label: { confirm: t("proposals.approve"), cancel: t("proposals.cancel") },
+      })
+      if (sure !== true) return
+    }
+    setBusy(true)
+    const reply = await host.call("learn.decide", { id: item.id, decision })
+    setBusy(false)
+    setNotice(reply.code === "learn-off" ? t("proposals.learn.off") : typeof reply.error === "string" ? reply.error : typeof reply.text === "string" && reply.text.trim() ? reply.text.trim() : t("proposals.done"))
+    await load()
+  }
+
   void load()
   host.onEvent((event) => {
-    if (event === "proposals.updated" && alive) void load()
+    if ((event === "proposals.updated" || event === "learn.pending") && alive) void load()
   })
   onCleanup(() => {
     alive = false
   })
 
-  const move = (delta: number) => setCursor(Math.min(Math.max(cursor() + delta, 0), Math.max(visible().length - 1, 0)))
+  const move = (delta: number) => setCursor(Math.min(Math.max(at() + delta, 0), Math.max(rows() - 1, 0)))
 
   ctx.keymap.layer(() => ({
     mode: "global",
@@ -209,6 +289,8 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
         bind: "a",
         title: t("proposals.keyApprove"),
         run: () => {
+          const learn = selectedLearn()
+          if (learn) return void decideLearn("approve", learn)
           const item = selected()
           if (item && canApprove(item, autonomy())) void act("approve", item)
         },
@@ -217,6 +299,8 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
         bind: "x",
         title: t("proposals.keyReject"),
         run: () => {
+          const learn = selectedLearn()
+          if (learn) return void decideLearn("reject", learn)
           const item = selected()
           if (item && canReject(item)) void act("reject", item)
         },
@@ -242,6 +326,14 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
         title: t("proposals.keyKind"),
         run: () => {
           setKind(next<ProposalFilter["kind"]>(["all", ...KINDS], kind()))
+          setCursor(0)
+        },
+      },
+      {
+        bind: "l",
+        title: t("proposals.keyView"),
+        run: () => {
+          setView(view() === "learn" ? "changes" : "learn")
           setCursor(0)
         },
       },
@@ -287,8 +379,64 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
     )
   }
 
-  return (
+  const learnDetail = (item: LearnItem): JSX.Element => {
+    const body = evidenceLines(item.body, 12)
+    return (
+      <box flexDirection="column" paddingTop={1}>
+        <text fg={ctx.theme.text.muted}>{seenText(item)}</text>
+        <Show when={item.flags.length > 0}>
+          <text fg={ctx.theme.text.base}>{t("proposals.learn.flags", { flags: item.flags.join(", ") })}</text>
+        </Show>
+        <For each={body.lines}>{(line) => <text fg={ctx.theme.text.base}>{line}</text>}</For>
+        <Show when={body.hidden > 0}>
+          <text fg={ctx.theme.text.muted}>{sayCount(say, LOCALE, "proposals.learn.moreBody", body.hidden)}</text>
+        </Show>
+        <Show when={item.evidence}>
+          <text fg={ctx.theme.text.muted}>{t("proposals.learn.evidence", { evidence: item.evidence.slice(0, 400) })}</text>
+        </Show>
+      </box>
+    )
+  }
+
+  const learnView = (): JSX.Element => (
     <box flexDirection="column" flexGrow={1} minHeight={0}>
+      <text fg={ctx.theme.text.muted}>{t("proposals.view.learn", { count: learnItems().length })}</text>
+      <Show when={loaded()} fallback={<text fg={ctx.theme.text.muted}>{t("proposals.learn.loading")}</text>}>
+        <Show
+          when={learnError() === undefined}
+          fallback={<text fg={ctx.theme.text.base}>{t("proposals.learn.error", { error: learnError() ?? "" })}</text>}
+        >
+          <Show when={learnItems().length > 0} fallback={<text fg={ctx.theme.text.muted}>{t("proposals.learn.none")}</text>}>
+            <For each={learnItems()}>
+              {(item, index) => (
+                <text
+                  fg={index() === at() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}
+                  attributes={index() === at() ? TextAttributes.BOLD : undefined}
+                >
+                  {`${index() === at() ? "›" : " "} ${t(`proposals.learn.type.${item.type}`)} · ${item.title.slice(0, 80)} · ${item.sightings.count}× / ${item.sightings.sessions}`}
+                </text>
+              )}
+            </For>
+            <Show when={selectedLearn()} keyed>{(item: LearnItem) => learnDetail(item)}</Show>
+          </Show>
+        </Show>
+      </Show>
+      <Show when={busy()}>
+        <text fg={ctx.theme.text.muted}>{t("proposals.working")}</text>
+      </Show>
+      <Show when={notice()}>
+        <text fg={ctx.theme.text.muted}>{notice()}</text>
+      </Show>
+      <text fg={ctx.theme.text.muted} paddingTop={1}>
+        {t("proposals.learn.hint")}
+      </text>
+    </box>
+  )
+
+  return (
+    <Show when={view() === "changes"} fallback={learnView()}>
+    <box flexDirection="column" flexGrow={1} minHeight={0}>
+      <text fg={ctx.theme.text.muted}>{t("proposals.view.changes", { count: learnItems().length })}</text>
       <text fg={ctx.theme.text.muted}>{t("proposals.filters", { status: t(`proposals.status.${status()}`), kind: t(`proposals.kind.${kind()}`) })}</text>
       <Show when={loaded()} fallback={<text fg={ctx.theme.text.muted}>{t("proposals.loading")}</text>}>
         <Show
@@ -321,6 +469,7 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
         {t("proposals.hint")}
       </text>
     </box>
+    </Show>
   )
 }
 

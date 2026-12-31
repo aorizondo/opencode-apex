@@ -4,7 +4,7 @@
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.5.3"
+version = "2.5.4"
 contract = "1.22"
 entry = "init.ts"
 description = "Settings, plan, machines (experimental), live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"
@@ -23,6 +23,9 @@ name = "apex.plan.view"
 
 [[stores]]
 name = "apex.workbench.tab"
+
+[[stores]]
+name = "apex.learn.notice"
 
 [[stores]]
 name = "apex.live-output.follow"

@@ -15,7 +15,7 @@ export const WB_TAB_IDS = ["models", "tools", "failures", "stuck", "memory", "pr
 export type WbTabId = (typeof WB_TAB_IDS)[number]
 
 /** Events a tab can refresh on. */
-export const WB_EVENTS = ["usage.updated", "maint.alert", "memory.updated", "proposals.updated"] as const
+export const WB_EVENTS = ["usage.updated", "maint.alert", "memory.updated", "proposals.updated", "learn.pending"] as const
 export type WbEvent = (typeof WB_EVENTS)[number]
 
 /** A node of the Desktop UI tree, as `ui.col` or `ui.text` return it. */

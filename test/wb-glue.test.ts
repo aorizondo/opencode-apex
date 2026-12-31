@@ -17,6 +17,7 @@ import { newProposal, readProposals, regressed, saveProposal, type Autonomy } fr
 import { proposalsHandlers, type ProposalsDeps } from "../core/wb-proposals-rpc.js"
 import { applyDepsOf, memoryOpsOf, memoryScope, quietNote, routeObserver, setWorkbenchSinks, startProposalsTimer, workbenchHandlers } from "../core/workbench-rpc.js"
 import { publishMaintAlert } from "../core/wb-maint-rpc.js"
+import { announceLearnPending } from "../core/learn-bridge.js"
 import { appendLine } from "../core/metrics-ledger.js"
 import { LedgerCache } from "../core/metrics-stats.js"
 import type { UsageClient } from "../core/usage-client.js"
@@ -480,16 +481,19 @@ async function main() {
     check("watch: 20 unjudged attempts give no interval (they never read as 0 of 20)", none === undefined, none)
   }
 
-  // --- 5. GUI sinks: maint.alert reaches the emitter; memory.updated too; teardown clears both ----------
+  // --- 5. GUI sinks: maint.alert and learn.pending reach the emitter; memory.updated too; teardown clears them ----------
   console.log("sinks")
   {
     const emitted: Array<[string, Record<string, unknown>]> = []
     const clear = setWorkbenchSinks((name, data) => emitted.push([name, data]))
     publishMaintAlert({ rung: 6, sessionID: "s1" })
     check("maint.alert sink reaches the UI emitter", emitted.length === 1 && emitted[0]![0] === "maint.alert" && emitted[0]![1].rung === 6, emitted)
+    announceLearnPending({ added: 2, skills: 0, pending: 7, id: "g1" })
+    check("learn.pending sink reaches the UI emitter with the counts", emitted.length === 2 && emitted[1]![0] === "learn.pending" && emitted[1]![1].pending === 7, emitted)
     clear()
     publishMaintAlert({ rung: 6 })
-    check("teardown clears the maint.alert sink", emitted.length === 1, emitted)
+    announceLearnPending({ added: 1, skills: 0, pending: 8, id: "g2" })
+    check("teardown clears the maint.alert and learn.pending sinks", emitted.length === 2, emitted)
   }
 
   // --- 6. memory revert on an entry that was never snapshotted restores the original ---------------------

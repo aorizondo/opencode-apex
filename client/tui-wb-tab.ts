@@ -11,7 +11,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 export type WbTuiTabId = "models" | "tools" | "failures" | "stuck" | "memory" | "proposals"
 
 /** Events a tab can refresh on (the names the TUI subscribes to through the apex-ui RPC events). */
-export type WbTuiEvent = "usage.updated" | "maint.alert" | "memory.updated" | "proposals.updated"
+export type WbTuiEvent = "usage.updated" | "maint.alert" | "memory.updated" | "proposals.updated" | "learn.pending"
 
 /** What the page gives every tab. One host per page; it lives as long as the page is open. */
 export interface WbTuiHost {

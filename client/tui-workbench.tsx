@@ -32,7 +32,7 @@ type Call = (input: unknown, options: { location: unknown }) => unknown
 export const WORKBENCH_PAGE = "apex.workbench"
 
 /** The event names the page subscribes to (the TUI names of WB_EVENTS in gui/wb-tab.ts). */
-const WB_TUI_EVENTS: WbTuiEvent[] = ["usage.updated", "maint.alert", "memory.updated", "proposals.updated"]
+const WB_TUI_EVENTS: WbTuiEvent[] = ["usage.updated", "maint.alert", "memory.updated", "proposals.updated", "learn.pending"]
 
 const TABS: WbTuiTab[] = [
   wbModelsTuiTab,

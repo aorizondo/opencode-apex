@@ -35,6 +35,7 @@ import { contentRelated, createContentCache, mergeRelated, CONTENT_TIMEOUT_MS } 
 import { createHostFlag } from "./core/host-flag.js"
 import { makeToolsRunner, ensureRunnerAgent } from "./core/tools-run.js"
 import { setLearnReviewer } from "./core/learn-reviewer.js"
+import { addLearnDecider, addLearnReviewer, getLearnReviewerFor } from "./core/learn-bridge.js"
 import { setCallAdvisor } from "./core/voice-call-hooks.js"
 import { createLearnController, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
@@ -790,7 +791,31 @@ export function register(
           },
         }),
       )
-      setLearnReviewer((input) => learnController!.reviewText(input))
+      // 2.5.4: every instance with learning on registers its controller (core/learn-bridge.ts), so one closing never leaves the
+      // others without a reviewer or a decider. The reviewer slot (core/learn-reviewer.ts) points at that registry while any
+      // controller is live, and is cleared with the last one. The workbench's learn.decide goes through the controller's own
+      // approve and reject (core/wb-learn-rpc.ts), in the language of the window's session.
+      const controller = learnController
+      const place = {
+        ...(ctx.location?.directory ? { directory: ctx.location.directory } : {}),
+        ...((ctx.location as { project?: { id?: string } } | undefined)?.project?.id ? { projectId: (ctx.location as { project: { id: string } }).project.id } : {}),
+      }
+      const removeReviewer = addLearnReviewer((input) => controller.reviewText(input), place)
+      setLearnReviewer((input) => getLearnReviewerFor()?.(input) ?? Promise.resolve(false))
+      const removeDecider = addLearnDecider(
+        {
+          approve: (ids, sessionID) => speaking(ctx, sessionID, () => controller.approve("", ids)),
+          reject: (ids, sessionID) => speaking(ctx, sessionID, () => controller.reject("", ids)),
+        },
+        place,
+      )
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          removeDecider()
+          removeReviewer()
+          if (!getLearnReviewerFor()) setLearnReviewer(undefined)
+        }),
+      )
       yield* registerLearn(ctx, learnController, {
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),

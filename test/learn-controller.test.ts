@@ -494,6 +494,45 @@ try {
     check("detected secret: not saved", /scanner rejected/.test(r) && storedNamed("Clave [SECRET:db]") === undefined, r)
   }
   {
+    // Every item learn() rejects leaves one log line: requestID, type, title (80 chars), reason. Never body or evidence.
+    const warned: string[] = []
+    const realWarn = console.warn
+    console.warn = (...args: unknown[]) => void warned.push(args.map(String).join(" "))
+    try {
+      const p = await learnPass(join(dir, "wiki-rejectlog"))
+      const longTitle = `Acción rechazada ${"x".repeat(100)}`
+      await p.c.learn("lib_1", { requestID: p.id, items: [lesson(longTitle, { action: "bogus", body: "CUERPO-PRIVADO", evidence: "«EVIDENCIA-PRIVADA»" })] })
+      const line = warned.find((w) => w.includes("[apex.learn] item rejected"))
+      check(
+        "rejected item: one log line with requestID, type, title cut to 80 and reason",
+        warned.filter((w) => w.includes("item rejected")).length === 1 && !!line && line.includes(p.id) && line.includes("type=lesson") && line.includes(JSON.stringify(longTitle.slice(0, 80))) && !line.includes(longTitle.slice(0, 81)) && line.includes("action must be"),
+        line ?? warned.join(" | "),
+      )
+      check("rejected item: the log line holds neither body nor evidence", !!line && !line.includes("CUERPO-PRIVADO") && !line.includes("EVIDENCIA-PRIVADA"), line)
+      warned.length = 0
+      const q = await learnPass(join(dir, "wiki-acceptlog"))
+      await q.c.learn("lib_1", { requestID: q.id, items: [lesson("Aceptada sin log")] })
+      check("accepted item: no rejection log line", !warned.some((w) => w.includes("item rejected")), warned.join(" | "))
+    } finally {
+      console.warn = realWarn
+    }
+  }
+  {
+    // A duplicate is recorded as discard with note "recurs": stored, never written, and counted in the next pass.
+    const store = join(dir, "store-recurs")
+    const wikiR = join(dir, "wiki-recurs")
+    const p = await learnPass(wikiR, {}, true, { dir: store })
+    const r = await p.c.learn("lib_1", { requestID: p.id, items: [lesson("Run the dry-run before applying", { action: "discard", note: "recurs" })] })
+    const stored = S.readProposals(store).find((x: { title: string }) => x.title === "Run the dry-run before applying")
+    const logDir = join(wikiR, "log")
+    const logText = existsSync(logDir) ? readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n") : ""
+    check("discard with note recurs: stored as discarded, nothing written", /1 discarded/.test(r) && stored?.status === "discarded" && stored?.staged?.note === "recurs" && !logText.includes("dry-run before applying"), r)
+    seedQueued(store, "root_b", [{ type: "lesson", title: "Always run the dry run before applying!", body: "Regla.", evidence: "«regla»" }])
+    const next = await learnPass(wikiR, {}, true, { dir: store })
+    const prompt = next.log.libPrompts[0] ?? ""
+    check("next pass: Seen before counts the recurs record with its paraphrase", prompt.includes('Seen before: "Always run the dry run before applying!" ×2') && prompt.indexOf("Seen before") < prompt.indexOf("Transcript delta"), prompt.slice(0, 600))
+  }
+  {
     const p = await learnPass(join(dir, "wiki-off"), { autoApply: false })
     const r = await p.c.learn("lib_1", { requestID: p.id, items: [lesson("Sin auto")] })
     check("learn.autoApply false: the lesson goes to /learn-pending", /1 queued for approval/.test(r) && storedNamed("Sin auto")?.status === "staged")

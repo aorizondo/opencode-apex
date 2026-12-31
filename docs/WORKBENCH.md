@@ -109,7 +109,13 @@ The first change to an entry stores its original text. Hand edits made outside a
 
 ## Proposals
 
-Changes that apex suggests are kept as proposals with their evidence and a diff. Kinds: memory, route order, prompt or agent-append text, your own files (AGENTS.md, skills), and maintenance thresholds.
+The Proposals tab has two sections.
+
+**Learned from your sessions** lists the learn proposals waiting for you, the same ones `/learn-pending` offers ([ADVISOR.md](ADVISOR.md#learning)), in the same order: skills first, then what came up in the most sessions, then the most recently seen. It shows all of them, not only the 10 of the form. Each card shows the type, the title and the sightings (how many times, in how many sessions, first and last date); **Show** opens the body and the evidence. **Approve** asks first; **Reject** is immediate. Both go through the learn controller, as `/learn-approve <id>` and `/learn-reject <id>` do; the window never writes the learn store. With learning off (`advisor.learn.enabled: false`) the list still shows and a decision answers that learning is off. A failed read shows its reason with **Try again**; an empty list says so. In the terminal the tab opens on this list; `l` switches to the workbench changes, `a` approves and `x` rejects.
+
+When a learning pass (after a turn, the daily pass, or a document) leaves new pending proposals, the server sends `learn.pending` with counts only: how many are new, how many of them are skills, and how many wait in all, never a title or a body. The Desktop and Web window shows one system notification, "3 new learn proposals (1 skill)", through the app's notification settings; the app shows it only while the window is not in front. Clicking it opens this panel on the Proposals tab. At most one notification every 30 minutes: what arrives meanwhile is added up and told when the 30 minutes end. The workbench panel must be on (`workbench.enabled`) for the list; the notification comes either way.
+
+**Workbench changes** are the changes that apex suggests itself, kept as proposals with their evidence and a diff. Kinds: memory, route order, prompt or agent-append text, your own files (AGENTS.md, skills), and maintenance thresholds.
 
 `workbench.autonomy` caps every row:
 
@@ -128,6 +134,8 @@ Ceilings per kind:
 | user files, maintenance | supervised (apex drafts, you apply) |
 
 Every apply stores a snapshot, so you can revert. Each applied change is watched for `workbench.watchDays`. A route change is compared with live attempts: once the promoted model has 15 closed attempts, a regression reverts an unattended apply automatically and marks a supervised one "revert proposed". Memory, prompt, user-file and maintenance changes have no live check: revert them from the Proposals tab. A memory change is not reverted over a later edit: the revert is refused with the reason, and you restore the version you want from the entry's history. An unattended apply or automatic revert leaves one quiet note in the newest root session of the project. The engine that decides and applies runs every 10 minutes.
+
+RPC (`apex-ui`): `proposals.list`, `proposals.decide`, `proposals.revert` for the workbench changes; `learn.list` → `{ items, total }` and `learn.decide` `{ id, decision: "approve" | "reject", sessionID? }` → `{ status, id, text }` for the learn proposals. Events `proposals.updated` and `learn.pending` `{ added, skills, pending, id }`.
 
 ## Voice (read-aloud)
 
