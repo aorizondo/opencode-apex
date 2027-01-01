@@ -3,7 +3,7 @@
  * default since 2.5.0, from the global config only.
  *
  * Two parts: this file fills in the advisor and lane settings the person did not set; core/risk-classes.ts asks before
- * the risky calls (the switch turns its five older classes on).
+ * the risky calls (the switch turns on the classes that ask by default).
  */
 
 import type { ApexConfig } from "./config.js"

@@ -259,11 +259,12 @@ keeps its effect. The prompt names the class: `[apex · risk destructive-shell] 
 
 | Class | What | Default |
 | --- | --- | --- |
-| `destructive-shell` | `rm -rf`, `-fr`, `-r`, `-R`, `sudo` (and `doas`, `pkexec`, `su`, `runuser`), `chmod -R`, `chown`, `dd`, `mkfs`, `git push --force`, `reset --hard`, `clean`, `rebase`, `branch -D`, `npm`/`pnpm`/`yarn`/`bun publish`, `docker system prune`, `kill`, `pkill` | asks |
+| `destructive-shell` | `rm -rf`, `-fr`, `-r`, `-R`, `sudo` (and `doas`, `pkexec`, `su`, `runuser`), `chmod -R`, `chown`, `dd` (not one that only reads: no `of=`, no redirect, and nothing beside it in the call but commands that print), `mkfs`, `git push --force`, `reset --hard`, `clean`, `rebase`, `branch -D`, `npm`/`pnpm`/`yarn`/`bun publish`, `docker system prune`, `kill`, `pkill` | asks |
 | `remote-code` | a download run by an interpreter (`curl x \| sh`) | asks |
 | `outside-project` | `external_directory` outside the project; OpenCode's temp dir (`<tmp>/opencode`, [core/temp-access.ts](../core/temp-access.ts)) is free | asks |
 | `mcp-write` | an MCP tool whose name has a writing verb (`send`, `create`, `update`, `delete`, `edit`, `archive`, `move`, `set`, `mark`, `invite`…) | asks |
 | `mcp-unknown` | an MCP tool with no known verb. One with only reading verbs (`get`, `list`, `search`, `read`, `find`, `fetch`, `view`, `describe`, `status`…) is free | asks |
+| `opencode-api` | what acts on OpenCode itself in your name: a write to its API (a prompt, an answer to a permission, an RPC call) with `opencode_api`, `webfetch`, `curl`, `wget`, `httpie`, `opencode api` or inline code, `opencode session import` and `delete`; reading the server's password (`opencode service get password`, `OPENCODE_PASSWORD`, its `service.json`); opening OpenCode's own page in a browser, and clicking, typing or running code there; keys and clicks for the whole desktop (`xdotool type`, `ydotool`, `wtype`, `pyautogui`, a `computer_*` tool); a raw socket (`nc`, `ncat`, `socat`, `openssl s_client`) in a call that names a route of OpenCode; a bare `env`, `printenv`, `export -p` or `declare -x`, or a read of `/proc/<pid>/environ` (such as `cat /proc/self/environ`), when the server's password is in its environment; and a write to OpenCode's database or to apex's record of who typed what. Reading the API or the database is free, and so is any other page | asks |
 | `publish-push` | `git push`, package, image and release publishing, `gh pr create` and `merge`, `artifact_publish` | only reports |
 | `deploy` | `vercel`, `wrangler deploy`, `kubectl apply`, `helm upgrade`, `terraform apply`, `npm run deploy`, `gh workflow run`… | only reports |
 | `upload-exfil` | `curl` and `wget` with a body or a write method, `scp`, `rsync` to a host, cloud storage uploads, `webfetch` with POST, PUT, PATCH or DELETE. Requests to localhost are free | only reports |
@@ -274,9 +275,10 @@ keeps its effect. The prompt names the class: `[apex · risk destructive-shell] 
 **Who answers.** The ask goes to the [advisor](ADVISOR.md) first, whatever `advisor.actions` says, and to you when it defers, does not
 answer or is off. An ask that comes from your own rule or from OpenCode still follows `advisor.actions`, unless it falls in a class set to `person`.
 For `publish-push`, `deploy`, `upload-exfil`, `credentials` and `external-messaging`, what the advisor allows is for that one call: it
-makes no grant and the next one is judged again.
+makes no grant and the next one is judged again. In every class but `outside-project` and `mcp-unknown`, the advisor can allow a call only by quoting words
+you typed; otherwise you are asked: [who can authorise](ADVISOR.md#who-can-authorise).
 
-**Report mode.** The six newer classes change nothing. They only count what they would have asked, and `/apex-risk` shows it
+**Report mode.** The six classes that only report change nothing. They only count what they would have asked, and `/apex-risk` shows it
 (`/apex-risk deploy` for one class). The rows are in `<state>/opencode/apex/risk/<class>.jsonl`, about the last 2,000 per class: time, class, agent,
 action and a fixed label such as `ask shell git push`. Never the command, the path, the address or the input. They do not start
 asking by themselves: you decide, per class.
@@ -315,6 +317,14 @@ How the cases are seen:
   `shell: allow`, `webfetch: allow` or `"*": allow` does not count: tempering that is what the switch is for. For a line OpenCode could not
   parse, only a rule with exactly that text counts, not `git *`. A repository's `opencode.json` never
   counts. Not seen: approvals saved with "Allow always" (they ask again) and the frontmatter of `agents/*.md`.
+- **OpenCode's own API.** An agent that can write there can send itself a prompt that looks typed by you, or answer a permission for you. So
+  these ask even for work you want: sending an event to apex (`opencode api post '/api/rpc/apex/events.ingest…'`, or `curl` to the same route), any other
+  apex RPC method, also those that only read (RPC is always a POST), and from Code Mode every `opencode://` request that is not a GET (create a session, an automation
+  or a worktree, generate an image). To let one through, allow it by name: `"opencode_api": { "POST /api/worktree": "allow" }`, or the command under `shell`.
+  apex's own tools and its plugin code do not go through this, and neither does a script of yours run outside an agent. Not seen: a script file an agent runs, or an
+  address put together by code.
+- **OpenCode's own page** is the address of its servers on this computer, port 4096, any local address with a session in it, and your `events.server` addresses. A click carries no address, so apex
+  follows where each session's browser went and what its results say. A tab that was open on OpenCode before, in a browser tool that reports no address, is not recognised.
 - **If a check fails** with an error, the call asks when a class that asks covers that kind of call: a shell command, a path outside the
   project, a file read or edit, a `webfetch`, `artifact_publish` or an MCP tool.
 - **With nobody to ask** (automations and other unattended sessions), OpenCode turns an ask into a deny. Allow by name, in your global
@@ -322,8 +332,9 @@ How the cases are seen:
 
 ### Safe defaults
 
-`swarm.safeDefaults` is one switch for the five classes that ask by default, **global or personal config only**. Off, they stop asking,
-except those you set in `risk.classes`; the report of the newer ones goes on.
+`swarm.safeDefaults` is one switch for the six classes that ask by default, **global or personal config only**. Off, they stop asking,
+except those you set in `risk.classes`; the report of the others goes on. That includes `opencode-api`: without it an agent with a plain `shell: allow` can forge what tells apex that
+you typed a message, and answer prompts for you, with no prompt ([what can be forged](ADVISOR.md#who-can-authorise)). To keep it: `"risk": { "classes": { "opencode-api": "advisor" } }`.
 
 The switch also fills in, **only for the keys you did not set**: `swarm.strictLanes` counts as `true` (unless your own global config
 says `false`), `advisor.timeoutMs` 45000, `advisor.conversationMessages` 5, and `advisor.actions`

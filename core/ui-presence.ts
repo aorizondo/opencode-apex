@@ -100,6 +100,26 @@ export function parsePresence(input: unknown, now: number = Date.now()): Presenc
   }
 }
 
+const SHARED = Symbol.for("apex.ui-presence.v1")
+/** The presences of every project's instance of the plugin: a window reports to the one of its folder. */
+function shared(): Set<UiPresence> {
+  const holder = globalThis as Record<symbol, Set<UiPresence> | undefined>
+  return (holder[SHARED] ??= new Set())
+}
+
+/** Adds a presence to the shared ones. Returns what takes it out. */
+export function sharePresence(presence: UiPresence): () => void {
+  shared().add(presence)
+  return () => void shared().delete(presence)
+}
+
+/** Does this window report its presence now, in any project? */
+export const windowPresent = (instance: string, now: number = Date.now()): boolean => [...shared()].some((presence) => presence.isPresent(instance, now))
+
+/** Is the session on view now in a window of Desktop or Web? */
+export const shownInWindow = (sessionID: string, now: number = Date.now()): boolean =>
+  [...shared()].some((presence) => presence.viewers(sessionID, now).some((view) => view.fresh && view.focused && view.client !== "tui"))
+
 export function createUiPresence(options: UiPresenceOptions = {}): UiPresence {
   const entries = new Map<string, Entry>()
 

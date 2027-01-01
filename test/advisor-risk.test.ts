@@ -9,6 +9,7 @@ import { Effect, Stream } from "effect"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { vouch } from "./typed-harness.js"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const base = mkdtempSync(join(tmpdir(), "apex-advisor-risk-"))
@@ -39,7 +40,11 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 console.warn = () => {}
 
-type Answer = { decision: string; reason?: string } | null
+type Answer = { decision: string; reason?: string; quote?: string } | null
+/** What the person typed in Desktop: the advisor may allow a risky call only by quoting it (core/advisor-risk.ts). */
+const ORDER = "escribe a Ana y limpia la carpeta build"
+vouch("m1", ORDER)
+const YES = { decision: "allow", quote: ORDER }
 interface World {
   /** Requests the advisor got. */
   readonly prompts: string[]
@@ -58,7 +63,7 @@ async function world(options: { config?: Record<string, unknown>; classes?: Reco
   const tools = new Map<string, any>()
   const storage = new Map<string, unknown>()
   const prompts: string[] = []
-  const state: { answer: Answer } = { answer: { decision: "allow" } }
+  const state: { answer: Answer } = { answer: YES }
   const nothing = () => Effect.void
   const ctx: any = {
     location: { directory: base },
@@ -75,7 +80,7 @@ async function world(options: { config?: Record<string, unknown>; classes?: Reco
       update: nothing,
       switchModel: nothing,
       get: ({ sessionID }: any) => Effect.sync(() => ({ id: sessionID, title: "t", projectID: `p${root}`, directory: base, location: { directory: base } })),
-      context: () => Effect.succeed([]),
+      context: () => Effect.succeed([{ id: "m1", type: "user", text: ORDER }]),
       create: () => Effect.sync(() => ({ id: `ses_advisor_${root}` })),
       prompt: (input: any) =>
         Effect.sync(() => {
@@ -142,7 +147,7 @@ const audit = (w: World): any[] => JSON.parse(String(w.storage.get("apex:auditlo
 console.log("\n## A class-marked ask reaches the advisor, whatever advisor.actions says")
 {
   const w = await world()
-  w.answer = { decision: "allow" }
+  w.answer = YES
   const sent = await send(w, "a")
   check("advisor.actions is [execute]: a Beeper send is judged and allowed", w.prompts.length === 1 && sent.effect === "allow", { prompts: w.prompts, sent })
   check("the request names the class and how to judge it", w.prompts[0]!.includes("Risk class mcp-write: ") && w.prompts[0]!.includes("Tool: beeper_send_message"), w.prompts[0])
@@ -179,7 +184,7 @@ console.log("\n## defer")
   check("the effect stays ask, and the prompt says why", first.effect === "ask" && first.message.endsWith("⚖ apex.advisor: defer — nobody asked to write to Ana") && first.message.startsWith("[apex · risk mcp-write]"), first)
   check("the record says deferred", (await reasonOf(first)) === "deferred")
   check("nothing is cached", w.storage.get("apex:advisor:cache") === undefined)
-  w.answer = { decision: "allow" }
+  w.answer = YES
   const second = await send(w, "same")
   check("the same call is judged again", w.prompts.length === 2 && second.effect === "allow")
   const third = await send(w, "same")
@@ -192,6 +197,20 @@ console.log("\n## defer")
   const counts = STATS.countAudit(audit(w))
   check("/advisor-stats counts it apart from a missing answer", counts.deferred === 2 && counts.noDecision === 0 && counts.allow === 2, counts)
   check("it is an answer, not a failure of the advisor", FAIL.advisorFailoverSnapshot().failures === 0)
+  // An allow of a risky call without his words is a defer as well. `cat .env` is a command that a grant can hold.
+  const v = await world({ config: { actions: ["shell"] } })
+  const env = () => v.call("shell", ["cat .env"], { effect: "ask" })
+  v.answer = { decision: "allow" }
+  const unquoted = await env()
+  const kept = () => GRANTS.readGrantFile(GRANTS.grantsFile(`project:${"p" + unquoted.sessionID}`)).grants.length
+  check("an allow with no quote is left to the person, with no cache and no grant", unquoted.effect === "ask" && /no message marked as typed by you/.test(unquoted.message) && (await reasonOf(unquoted)) === "deferred" && v.storage.get("apex:advisor:cache") === undefined && kept() === 0, unquoted)
+  v.answer = YES
+  const quoted = await env()
+  check("with the quote it is allowed, and still makes no grant", quoted.effect === "allow" && v.storage.get("apex:advisor:cache") !== undefined && kept() === 0, { quoted, grants: kept() })
+  v.answer = { decision: "allow" }
+  const plain = await v.call("shell", ["bun run lint"], { effect: "ask" })
+  check("(an everyday allow makes one, so the test can fail)", plain.effect === "allow" && kept() === 1, { plain, grants: kept() })
+  await v.close()
   const tool = w.tool()
   check("apex_advisor_decide offers defer and still refuses anything else", tool.input.properties.decision.enum.join() === "allow,deny,defer" && (await Effect.runPromise(tool.execute({ requestID: "x", decision: "maybe" })).then(() => false, () => true)))
   await w.close()

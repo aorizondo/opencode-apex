@@ -6,6 +6,9 @@
  *   - Denegarla                        → decision: "deny" + reason (obligatorio)
  *   - Not its call (defer)             → decision: "defer": the request stays at `ask` and the person answers
  *
+ * Una llamada de riesgo solo se aprueba con `quote`: palabras de una línea `[user]`, que apex comprueba
+ * (core/advisor-risk.ts). Sin ellas pasa a "defer".
+ *
  * El aspecto decisorio/aconsejador NO lo elige el modelo: lo determina el
  * llamante (config `advisor.decisive`) y se le comunica en la petición. La
  * herramienta solo resuelve la decisión y devuelve qué se hará con ella.
@@ -21,6 +24,7 @@ export interface AdvisorDecisionInput {
   readonly requestID: string
   readonly decision: AdvisorVerdict
   readonly reason?: string
+  readonly quote?: string
 }
 
 /** Registra la herramienta de decisión (solo visible para el agente advisor). */
@@ -39,6 +43,7 @@ export function registerAdvisorTool(
             requestID: { type: "string", description: "request ID" },
             decision: { type: "string", enum: ["allow", "deny", "defer"] },
             reason: { type: "string", description: "short; required for deny" },
+            quote: { type: "string", description: "to allow a risky call: the whole [user] sentence that approves it, word for word" },
           },
           required: ["requestID", "decision"],
           additionalProperties: false,
@@ -68,7 +73,7 @@ export function registerAdvisorTool(
               throw new Error("decision=deny requires 'reason'")
             }
 
-            const accepted = resolvePendingDecision(input.requestID, decision, reason)
+            const accepted = resolvePendingDecision(input.requestID, decision, reason, typeof input.quote === "string" ? input.quote : undefined)
             const note = accepted
               ? "ok. Then reply exactly: ok."
               : "no pending request with that requestID (expired or resolved). Then reply exactly: ok."

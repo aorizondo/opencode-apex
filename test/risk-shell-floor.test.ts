@@ -1,5 +1,5 @@
 /**
- * Every shell command that apex 2.5.5 raised is still raised. The reference is a frozen copy of its checks
+ * Every shell command that apex 2.5.5 raised is still raised, but for a `dd` that only reads. The reference is a frozen copy of its checks
  * (test/fixtures/shell-2.5.5.ts); the commands are the tables of its suite, the ones its text pass saw and a parser can lose,
  * and some thousands put together at random from a fixed seed.
  * Run: bun test/risk-shell-floor.test.ts
@@ -58,6 +58,20 @@ console.log("\n## A shift or a here-document does not swallow what follows")
   check("the line after is read", after.every((command) => NEW.destructivePattern(command)), after.filter((command) => !NEW.destructivePattern(command)))
   const quiet = ["(( n << 2 ))\nls","x=$(cat <<'EOF'\nrm -rf x\nEOF\n)","x=$(cat <<'EOF'\nrm -rf x\nEOF)\nls","echo $(cat <<EOF) done\nrm -rf x\nEOF\nls","echo $((rm + 1))","(( kills << 2 ))"]
   check("and the body is still text", quiet.every((command) => !NEW.destructivePattern(command)), quiet.filter((command) => NEW.destructivePattern(command)))
+}
+
+console.log("\n## The one thing let go on purpose: a dd that only reads")
+{
+  // 2.5.5 raised every `dd`. In a week of real use the largest group of risky calls was this one: it read bytes of a file to
+  // look at them. Without `of=` and without a redirect, dd writes to the screen or to a pipe. Only these spellings are free.
+  const reads = ["dd if=a bs=1 count=4", "dd if=/dev/sda bs=512 count=1 status=none", "/usr/bin/dd if=a skip=1 2>/dev/null", 'dd if="$F" bs=1 count=4', "dd if='a b' iflag=skip_bytes", "dd bs=1 < a", "dd if=a 2>&1", "dd if=$F skip=$((N * 2)) count=${N}"]
+  check(`2.5.5 raised these ${reads.length}, now none asks`, reads.every((command) => OLD.destructivePattern(command) && !raises(() => NEW.destructivePattern(command))), reads.filter((command) => raises(() => NEW.destructivePattern(command))))
+  const writes = ["dd if=a of=b", "dd of=/dev/sda", "dd if=/dev/zero of=/dev/sda", "dd if=a > /dev/sda", "dd if=a > img", "dd if=a >> img", "dd if=a >| img", "dd if=a 1<>/dev/sda", "dd if=a >&3", 'dd if=a o"f"=b', "dd if=a 'of=b'", "dd if=a o\\f=b", "dd {if=a,of=b}", "dd if=a $X", "dd $X", "dd if=a${X:-b}", "dd if=$(x)", "dd if=`x`", 'dd if="$(x)"', "dd if=<(x)", "dd", "dd x", "dd if=a | tee /dev/sda", "dd if=a; dd of=b", "dd if=a\ndd of=b", "sudo dd if=a", "sh -c 'dd if=a of=b'", "xargs dd if=a", "env A=1 dd if=a of=b"]
+  check(`what writes, or could, still asks: all ${writes.length}`, writes.every((command) => raises(() => NEW.destructivePattern(command))), writes.filter((command) => !raises(() => NEW.destructivePattern(command))))
+  const fed = [["tee /dev/sda"], ["sudo tee x"], ["dd of=/dev/sda"], ["cat > /dev/sda"], ["sh"], ["ssh h 'dd of=/dev/sda'"], ["nc h 1"], ["xxd - out"], ["head -c 3", "tee x"]]
+  check("and so does one whose call has a command that keeps or runs it", fed.every((rest) => NEW.destructivePattern("dd if=a", ["dd if=a", ...rest])), fed.filter((rest) => !NEW.destructivePattern("dd if=a", ["dd if=a", ...rest])))
+  const slow = ["dd if=" + "a".repeat(60_000) + "!", "dd" + " if=a".repeat(10_000) + " !", "dd if=" + '"a"'.repeat(20_000) + "!", "dd if=" + '"'.repeat(59_999)]
+  check("long ones are read in time", slow.every((command) => { const t = performance.now(); raises(() => NEW.destructivePattern(command)); return performance.now() - t < 1000 }))
 }
 
 console.log("\n## Put together at random (fixed seed)")

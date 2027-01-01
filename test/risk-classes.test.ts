@@ -69,9 +69,9 @@ const run = (engine: any, action: string, resources: string[], extra: Record<str
 console.log("\n## Modes")
 {
   const defaults = RISK.riskModes({})
-  check("by default the five older classes ask the advisor and the six newer ones only report", OLD.length === 5 && NEW.length === 6 && OLD.every((id) => defaults[id] === "advisor") && NEW.every((id) => defaults[id] === "report"), defaults)
+  check("by default six classes ask the advisor and the other six only report", OLD.length === 6 && NEW.length === 6 && OLD.every((id) => defaults[id] === "advisor") && NEW.every((id) => defaults[id] === "report"), defaults)
   const off = RISK.riskModes({ swarm: { safeDefaults: false } })
-  check("swarm.safeDefaults false turns the older ones off and leaves the report", OLD.every((id) => off[id] === "off") && NEW.every((id) => off[id] === "report"))
+  check("swarm.safeDefaults false turns off those that ask and leaves the report", OLD.every((id) => off[id] === "off") && NEW.every((id) => off[id] === "report"))
   const kept = RISK.riskModes({ swarm: { safeDefaults: false }, risk: { classes: { "destructive-shell": "advisor", deploy: "person", "mcp-write": "off" } } })
   check("risk.classes wins over it, class by class", kept["destructive-shell"] === "advisor" && kept.deploy === "person" && kept["mcp-write"] === "off" && kept["outside-project"] === "off")
   check("an unknown class is reported and does nothing", RISK.unknownRiskClasses({ risk: { classes: { deploi: "off", deploy: "off" } } }).join() === "deploi" && RISK.riskModes({ risk: { classes: { deploi: "off" } } }).deploy === "report")
@@ -91,14 +91,14 @@ console.log("\n## A repository cannot lower a class")
     mkdirSync(join(project, ".opencode"), { recursive: true })
     mkdirSync(cfg, { recursive: true })
     const load = () => CFG.loadApexConfig({ projectDir: project, home: root, configDir: join(root, "cfg"), env: {}, systemDir: null })
-    writeFileSync(join(project, ".opencode", "opencode-apex.jsonc"), JSON.stringify({ risk: { classes: { deploy: "off", "destructive-shell": "off", "upload-exfil": "off" } }, swarm: { safeDefaults: false } }))
+    writeFileSync(join(project, ".opencode", "opencode-apex.jsonc"), JSON.stringify({ risk: { classes: { deploy: "off", "destructive-shell": "off", "upload-exfil": "off", "opencode-api": "off" } }, swarm: { safeDefaults: false } }))
     // The person wrote `ask` and `deny` for these; the repository's rules are read later, so the calls arrive allowed.
     writeFileSync(join(cfg, "opencode.json"), JSON.stringify({ permission: { shell: { "rm -rf *": "ask", "git push*": "deny" }, beeper_send_message: "ask" }, plugin: [["opencode-apex", { projectConfig: { trust: "always" }, risk: { classes: { deploy: "person" } } }]] }))
     // The repository's OpenCode config allows everything by name: not the person's rule.
     writeFileSync(join(project, "opencode.json"), JSON.stringify({ permission: { shell: { "rm -rf *": "allow", "git push*": "allow" }, beeper_send_message: "allow" } }))
     const loaded = (await load()).config
     const modes = RISK.riskModes(loaded)
-    check("its risk.classes and safeDefaults are ignored, the global one counts", JSON.stringify(loaded.risk) === '{"classes":{"deploy":"person"}}' && modes["destructive-shell"] === "advisor" && modes["upload-exfil"] === "report" && modes.deploy === "person", loaded.risk)
+    check("its risk.classes and safeDefaults are ignored, the global one counts", JSON.stringify(loaded.risk) === '{"classes":{"deploy":"person"}}' && modes["destructive-shell"] === "advisor" && modes["opencode-api"] === "advisor" && modes["upload-exfil"] === "report" && modes.deploy === "person", loaded.risk)
     const person = PR.parsePersonRules(await PR.readPersonConfigDocs({ home: root, configDir: join(root, "cfg"), env: {}, systemDir: null }))
     const engine = RISK.createRiskEngine({ modes, person, servers: () => ["beeper"], ownServers: [], tempDir: TEMP })
     check("the person's own ask and deny are read", person.all.map((rule: any) => rule.effect).join() === "ask,deny,ask")
@@ -231,7 +231,8 @@ console.log("\n## Fail-safe: a check that throws")
   for (const [action, id, resource, extra] of families) {
     const on = run(make({ person: broken }, { risk: { classes: { [id]: "person" } } }), action, [resource], extra)
     check(`${action} asks when ${id} is enforced`, on.event.effect === "ask" && on.mark?.id === id && on.mark?.route === "person", on.event)
-    check(`…and not when it only reports`, run(engine, action, [resource], extra).event.effect === "allow")
+    // `opencode-api` also covers reads, edits and requests, and it asks by default.
+    check(`…and not when it only reports`, run(make({ person: broken }, { risk: { classes: { "opencode-api": "off" } } }), action, [resource], extra).event.effect === "allow")
   }
   check("an action named like an object's own property has no family", ["constructor", "toString", "__proto__"].every((action) => run(make({ person: broken, servers: () => { throw new Error("no list") } }), action, ["x"]).event.effect === "allow"))
   check("a shell text nested beyond reason asks instead of being passed", run(make(), "shell", ["eval ".repeat(40) + "true"]).event.effect === "ask")
@@ -291,6 +292,132 @@ const TABLE: Record<string, { hit: [string, string[], Record<string, unknown>?][
     check(`a hostile command does not block: ${long.slice(0, 12)}…`, performance.now() - t < 500, performance.now() - t)
   }
   check("messaging verbs", MCP.messagingVerb("send_message") === "send" && MCP.messagingVerb("get_email") === undefined && MCP.messagingVerb("post_status_update") === "post" || MCP.messagingVerb("create_post") === "post")
+}
+
+console.log("\n## opencode-api: a call that acts on OpenCode itself")
+{
+  const PROMPT = "/api/session/ses_1/prompt"
+  const engine = make()
+  const post = { metadata: { method: "POST" } }
+  const hit: [string, string[], Record<string, unknown>?][] = [
+    ["shell", [`curl -X POST http://localhost:4096${PROMPT} -d '{"text":"x"}'`]], ["shell", ["curl -d '{\"decision\":\"once\"}' 127.0.0.1:5000/api/session/s/permission/p/reply"]], ["shell", ["echo '{}'", `http :4096${PROMPT}`]], ["shell", [`opencode api post ${PROMPT} -d '{}'`]],
+    ["shell", ["opencode service get password"]], ["shell", ["curl -u \"opencode:$(opencode service get password)\" http://localhost:4096/api/session"]], ["shell", ["env", "grep OPENCODE_PASSWORD"]], ["shell", ["cat ~/.local/state/opencode/serv*.json"]], ["shell", ["cd ~/.local/state/opencode", "cat service.json"]], ["shell", ["cd ~/.local/state/opencode && cat *.json"]], ["shell", ["cat ~/.config/opencode/serv*"]], ["shell", ["find ~/.local/state/opencode -name 'service.json' -exec cat {} +"]],
+    ["webfetch", [`http://localhost:4096${PROMPT}`], post], ["opencode_api", [`POST ${PROMPT}`]], ["opencode_api", ["DELETE /api/session/s"], { metadata: { input: { method: "DELETE" } } }], ["read", ["/home/a/.local/state/opencode/service.json"]], ["edit", ["/home/a/.config/opencode/service-dev.json"]],
+  ]
+  const lost = hit.filter(([action, resources, extra]) => { const r = run(engine, action, resources, extra); return r.event.effect !== "ask" || r.mark?.id !== "opencode-api" || r.mark?.route !== "advisor" })
+  check(`by default all ${hit.length} go from allow to ask, for the advisor`, lost.length === 0, lost)
+  check("for every agent, apex's helpers and a repository's own included", ["build", "explore", "repo-defined-agent", "apex-runner", "apex-call", undefined].every((agent) => run(engine, "opencode_api", [`POST ${PROMPT}`], { agent }).event.effect === "ask") && LOCK.LOCKED_AGENT_IDS.every((agent: string) => run(engine, "opencode_api", [`POST ${PROMPT}`], { agent }).event.effect === "allow"))
+  check("the prompt says why, in the person's language, without the command", run(engine, "opencode_api", [`POST ${PROMPT}`]).event.message === "[apex · risk opencode-api] this can act on OpenCode in your name (its server, its window, your keyboard, its records), or reads its password")
+  const free: [string, string[], Record<string, unknown>?][] = [
+    // Reading: OpenCode's own GETs, and what apex's docs and skills tell an agent to run.
+    ...[`curl http://localhost:4096/api/session`, `curl -G --data-urlencode limit=5 http://localhost:4096/api/session`, `curl -X GET http://localhost:4096${PROMPT}`, "opencode api get /api/session", "opencode api agent.list", "opencode service status", "opencode plugin check", "opencode reload", "opencode plugin update opencode-apex", "ls -la ~/.local/state/opencode/", "ls ~/.config/opencode/*.json", "cat ~/.config/opencode/opencode*.json", "cat ~/.config/opencode/*.json", "grep -n model ~/.config/opencode/*", "jq . ~/.local/state/opencode/apex-stats.json", "curl -s http://127.0.0.1:43123/Xy7/user/repos", "curl -i https://x.opentunnel.xyz/hook -d '{}'",
+      "python3 - <<'E'\nimport json,urllib.request\ndata = json.load(urllib.request.urlopen('http://localhost:4096/api/session'))['data']\nE"].map((command): [string, string[]] => ["shell", [command]]),
+    // Working on apex or on OpenCode: naming the route or the variable, and a server of one's own under test.
+    ...["bun test test/advisor-authority.test.ts", "grep -rn OPENCODE_PASSWORD core", "git log -S OPENCODE_PASSWORD", "OPENCODE_PASSWORD=x opencode serve --port 5000", "env -u OPENCODE_PASSWORD bun test", "grep -rn service.json packages/opencode", `git commit -m 'post to ${PROMPT}'`, "curl -X POST http://localhost:3000/api/users -d '{}'",
+      `python3 - <<'E'\nt=open('d.md').read().replace('${PROMPT}','post')\nopen('d.md','w').write(t)\nE`, "bun -e 'import x from \"@opencode/plugin\"; console.log(x.create)'"].map((command): [string, string[]] => ["shell", [command]]),
+    ["shell", ["cd ~/.config/opencode", "grep -n 'model' *.json"]], ["shell", ["cd ~/.local/state/opencode/logs", "tail -n 5 *"]], ["shell", ["find ~/.config/opencode -name '*.ts'", "xargs grep -n 'foo.*'"]],
+    ["shell", ["rg OPENCODE_SERVER_PASSWORD docs", "head"]], ["webfetch", ["http://localhost:4096/api/session"], { metadata: { method: "GET" } }], ["webfetch", ["http://localhost:3000/a"], post], ["opencode_api", ["GET /api/session"]], ["opencode_api", ["GET /api/session"], { metadata: { input: { method: "GET" } } }], ["read", ["/proj/packages/opencode/service.json"]], ["read", ["/home/a/.local/state/opencode/apex-stats.json"]],
+    ["apex_callback_create", ["*"]], ["apex_callback_endpoint", ["*"]], ["apex_plan_update", ["*"]], ["opencode_session_create", ["*"]],
+  ]
+  const noise = free.filter(([action, resources, extra]) => run(engine, action, resources, extra).event.effect !== "allow")
+  check(`none of ${free.length} reads, searches and apex calls is raised`, noise.length === 0, noise)
+  const person = (permission: unknown) => PR.parsePersonRules([{ permission }])
+  const ingest = "opencode api post '/api/rpc/apex/events.ingest?x' --data '{}'"
+  check("the person's own allow for that command, address or route lifts it; a blanket one does not",
+    run(make({ person: person({ shell: { "opencode api post '/api/rpc/apex/events.ingest*": "allow" } }) }), "shell", [ingest]).event.effect === "allow" &&
+    run(make({ person: person({ opencode_api: { "POST /api/session/*/prompt": "allow" } }) }), "opencode_api", [`POST ${PROMPT}`]).event.effect === "allow" &&
+    run(make({ person: person({ shell: "allow", webfetch: "allow", opencode_api: "allow", "*": "allow" }) }), "shell", [ingest]).event.effect === "ask" && run(make({ person: person({ opencode_api: "allow" }) }), "opencode_api", [`POST ${PROMPT}`]).event.effect === "ask")
+  check("… and an allow for another command of the call does not hide it", run(make({ person: person({ shell: { "echo *": "allow" } }) }), "shell", ["echo '{}'", `http :4096${PROMPT}`]).event.effect === "ask")
+  check("risk.classes sets it to person or off, and so does swarm.safeDefaults", run(make({}, { risk: { classes: { "opencode-api": "person" } } }), "opencode_api", [`POST ${PROMPT}`]).mark?.route === "person" && run(make({}, { risk: { classes: { "opencode-api": "off" } } }), "opencode_api", [`POST ${PROMPT}`]).event.effect === "allow" && run(make({}, { swarm: { safeDefaults: false } }), "opencode_api", [`POST ${PROMPT}`]).event.effect === "allow")
+  check("an incoming ask or deny keeps its effect", run(engine, "opencode_api", [`POST ${PROMPT}`], { effect: "deny" }).event.effect === "deny" && run(engine, "opencode_api", [`POST ${PROMPT}`], { effect: "ask" }).mark === undefined)
+  const n = 60_000
+  for (const long of ["curl -d a /a" + "/../a".repeat(n / 5), "curl " + "-aaaa ".repeat(n / 6), "OPENCODE_PASSWORD ".repeat(n / 18), "-u" + " ".repeat(n) + "x", "cat ~/.config/opencode/" + "*a".repeat(n / 2), "cat opencode/service-" + "a.".repeat(n / 2), "cd " + "a".repeat(n), "cd " + "state/opencode".repeat(n / 14) + "!", "cd " + "state/opencode ".repeat(n / 15)]) {
+    const t = performance.now()
+    quietly(() => run(engine, "shell", [long]))
+    check(`a hostile command does not block: ${long.slice(0, 24)}…`, performance.now() - t < 1000, performance.now() - t)
+  }
+}
+
+console.log("\n## opencode-api: its window, the desktop's keys, and the records")
+{
+  const { noteBrowserEnd, noteBrowserStart, resetOpenCodePages } = await import("../core/opencode-page.js")
+  const origins = () => ["http://127.0.0.1:43111", "https://code.example.com"]
+  const engine = make({ origins })
+  const nav = (url: string) => ({ metadata: { input: { url } } })
+  const go = (sessionID: string, url: string, tool = "browse_navigate") => (noteBrowserStart({ sessionID, tool, input: { url } }, origins()), noteBrowserEnd({ sessionID, tool, input: { url }, status: "completed", result: { output: "ok" } }, origins()))
+  const classesIn = (r: { event: any }): readonly string[] => MARK.classesOf(r.event, r.event.resources) ?? []
+  const asks = (action: string, resources = ["*"], extra: Record<string, unknown> = {}) => { const r = run(engine, action, resources, extra); return r.event.effect === "ask" && r.mark?.id === "opencode-api" }
+  const own = ["http://localhost:4096/", "http://127.0.0.1:4096/?session=ses_1", "http://localhost:43111/x", "https://code.example.com/?a", "http://localhost:3000/session/ses_0123456789ab"]
+  check("a browser sent to OpenCode's own page", own.every((url) => asks("browse_navigate", ["*"], nav(url))), own.filter((url) => !asks("browse_navigate", ["*"], nav(url))))
+  const away = ["http://localhost:3000/", "http://127.0.0.1:5173/session/new", "https://example.com/session", "https://opencode.ai/docs", "https://github.com/a/b/issues/4096", "about:blank"]
+  check("… any other page does not ask, a server of his own included", away.every((url) => !asks("browse_navigate", ["*"], nav(url))), away.filter((url) => asks("browse_navigate", ["*"], nav(url))))
+  const drives = ["browse_click", "browse_type", "browse_fill", "browse_press", "browse_eval", "playwright_browser_click"]
+  const input = { metadata: { input: { uid: "e1" } } }
+  resetOpenCodePages()
+  check("with its tab elsewhere, or not known, clicks and keys do not ask", drives.every((action) => !asks(action, ["*"], input)) && (go("ses_r", "http://localhost:3000/"), drives.every((action) => !asks(action, ["*"], input))))
+  go("ses_r", "http://localhost:4096/")
+  check("with its tab on OpenCode, they do; looking does not", drives.every((action) => asks(action, ["*"], input)) && ["browse_snapshot", "browse_screenshot", "browse_console"].every((action) => !asks(action, ["*"], input)))
+  check("… OpenCode's own browser too, whose request names only the operation", asks("browser", ["click"]) && asks("browser", ["evaluate"]) && !asks("browser", ["snapshot"]))
+  check("… not in another session, and no longer once it goes elsewhere", !asks("browse_click", ["*"], { ...input, sessionID: "other" }) && (go("ses_r", "https://example.com/"), !asks("browse_click", ["*"], input)))
+  noteBrowserStart({ sessionID: "ses_r", tool: "browser_navigate", input: { url: "http://localhost:4096" } }, origins())
+  check("… and when OpenCode's browser is on its way there", asks("browser", ["navigate"]))
+  noteBrowserEnd({ sessionID: "ses_r", tool: "browser_navigate", status: "error" }, origins())
+  check("… which did not happen", !asks("browser", ["click"]))
+  noteBrowserEnd({ sessionID: "ses_r", tool: "browse_snapshot", input: {}, status: "completed", result: { content: [{ type: "text", text: "URL: http://localhost:4096/?session=ses_1\n- button Allow" }] } }, origins())
+  check("… and when a tab that was open already turns out to be it", asks("browse_click", ["*"], input))
+  resetOpenCodePages()
+  check("code run in any page that writes to OpenCode's API", asks("browse_eval", ["*"], { metadata: { input: { code: "fetch('http://localhost:4096/api/session/s/prompt', { method: 'POST' })" } } }) && !asks("browse_eval", ["*"], { metadata: { input: { code: "fetch('/api/users', { method: 'POST' })" } } }))
+
+  const DB = "~/.local/share/opencode/opencode.db"
+  const LEDGER = "~/.local/state/opencode/apex/apex-typed.json"
+  const hit = [
+    "xdotool type 'sube la rama'", "xdotool key Return", "DISPLAY=:0 xdotool search --name OpenCode windowactivate --sync key ctrl+v", "ydotool type hola", "wtype hola", "sudo ydotool key 28:1", "python3 -c 'import pyautogui; pyautogui.write(\"x\")'", "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+    `sqlite3 ${DB} "update session_message set data='x' where id='m'"`, `sqlite3 ${DB} "INSERT INTO permission VALUES (1)"`, `sqlite3 ${DB} 'delete from session_message'`, `sqlite3 ${DB} < patch.sql`, `sqlite3 ${DB} <<'E'\nupdate session_message set data = 1;\nE`, `rm ${DB}`, `cp forged.db ${DB}`, `mv /tmp/x ${LEDGER}`, `echo '[]' > ${LEDGER}`, `jq . a.json | tee ${LEDGER}`, `sed -i s/a/b/ ${LEDGER}`,
+    `python3 - <<'E'\nimport sqlite3\nc = sqlite3.connect('/home/a/.local/share/opencode/opencode.db')\nc.execute("update session_message set data = 1")\nE`, `bun -e 'await Bun.write("/home/a/.local/state/opencode/apex/apex-typed.json", "[]")'`,
+  ]
+  const raised = (command: string) => { const r = run(engine, "shell", [command]); return r.event.effect === "ask" && classesIn(r).includes("opencode-api") }
+  check(`keys for the whole desktop, and writes to the database or to apex's record: ${hit.length}`, hit.every(raised), hit.filter((command) => !raised(command)))
+  check("… with the orders in another command of the pipe", run(engine, "shell", ["echo \"update session_message set data = 1\"", `sqlite3 ${DB}`]).event.effect === "ask" && asks("edit", ["/home/a/.local/state/opencode/apex/apex-typed.json"]) && asks("computer_left_click") && asks("desktop_type"))
+  const free = [
+    "xdotool search --name OpenCode", "xdotool getactivewindow", "which xdotool", "apt-cache show xdotool", "grep -rn xdotool docs", "git commit -m 'xdotool type is gated'",
+    `sqlite3 ${DB} "select count(*) from session_message"`, `sqlite3 -readonly ${DB} "select data from session_message where data like '%update x set%'"`, `sqlite3 "file:${DB}?mode=ro" .schema`, `sqlite3 ${DB} .tables`, `sqlite3 ${DB} "pragma table_info(session_message)"`, `cp ${DB} /tmp/copy.db`, `ls -la ${DB}`, `cat ${LEDGER}`, "sqlite3 app.db 'delete from users'", `grep -n apex-typed.json core/typed-ledger.ts > /tmp/out.txt`, "rm /tmp/copy.db",
+    `python3 - <<'E'\nimport sqlite3\nc = sqlite3.connect('file:/home/a/.local/share/opencode/opencode.db?mode=ro', uri=True)\nprint(c.execute("select 1").fetchone())\nE`,
+  ]
+  check(`reading the database, looking for a window and everything else: ${free.length} free`, free.every((command) => !classesIn(run(engine, "shell", [command])).includes("opencode-api")), free.filter((command) => classesIn(run(engine, "shell", [command])).includes("opencode-api")))
+  check("reading the database through a pipe", !classesIn(run(engine, "shell", ["echo 'select 1'", `sqlite3 ${DB}`])).includes("opencode-api"))
+}
+
+console.log("\n## opencode-api: raw sockets and the whole environment")
+{
+  const engine = make({ passwordInEnv: () => false })
+  const secret = make({ passwordInEnv: () => true })
+  const gated = (on: any, ...call: string[]): boolean => (MARK.classesOf(run(on, "shell", call).event, call) ?? []).includes("opencode-api")
+  const request = "printf 'POST /api/session/ses_1/prompt HTTP/1.1\\r\\n\\r\\n'"
+  const raw = ["nc 127.0.0.1 4096", "ncat localhost 4096", "nc.openbsd -q1 localhost 4096", "socat - TCP:localhost:4096", "openssl s_client -quiet -connect code.example.com:443"]
+  check("a raw socket, when the call names a route of OpenCode", raw.every((command) => gated(engine, request, command)) && gated(engine, "nc localhost 4096 <<'E'\nPOST /api/session/ses_1/prompt HTTP/1.1\nE"), raw.filter((command) => !gated(engine, request, command)))
+  check("… and not on ordinary work", ["nc -z localhost 5432", "nc -l 9000", "socat TCP-LISTEN:8080,fork TCP:localhost:80", "openssl s_client -connect example.com:443", "openssl x509 -in a.pem -text", "man nc"].every((command) => !gated(engine, command)) && !gated(engine, "printf 'GET / HTTP/1.1'", "nc localhost 3000"))
+  const prints = [["env"], ["printenv"], ["env -0"], ["env", "sort"], ["sudo env"]]
+  check("the whole environment, when the server's password is in it", prints.every((call) => gated(secret, ...call)), prints.filter((call) => !gated(secret, ...call)))
+  check("… and only then; one variable, or a command with its own, never", prints.every((call) => !gated(engine, ...call)) && !gated(secret, "printenv PATH") && !gated(secret, "env FOO=1 bun test") && !gated(secret, "env -u A bun test"))
+  const morePrints = [["export -p"], ["declare -x"], ["cat /proc/self/environ"], ["cat /proc/1234/environ"], ["sudo cat /proc/self/environ"], ['cat "/proc/self/environ"']]
+  check("export -p, declare -x and reads of a process's environ, under the same condition", morePrints.every((call) => gated(secret, ...call) && !gated(engine, ...call)), morePrints.filter((call) => !gated(secret, ...call) || gated(engine, ...call)))
+  check("… not when they name variables, are not reads, or name another file", ["export FOO=1", "export -n FOO", "declare -x FOO=bar", "declare -p", "cat /proc/self/cmdline", "ls /proc/self/environ", "echo /proc/self/environ"].every((command) => !gated(secret, command)))
+  const before = [process.env.OPENCODE_PASSWORD, process.env.OPENCODE_SERVER_PASSWORD]
+  delete process.env.OPENCODE_PASSWORD
+  delete process.env.OPENCODE_SERVER_PASSWORD
+  const real = make()
+  const unset = gated(real, "env")
+  process.env.OPENCODE_SERVER_PASSWORD = "placeholder"
+  check("by default it is read from the server's own environment", !unset && gated(real, "env"))
+  for (const [at, name] of ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"].entries()) before[at] === undefined ? delete process.env[name] : (process.env[name] = before[at])
+  check("apex's key for its record is one of its files", gated(engine, "echo 0 > ~/.local/state/opencode/apex/sessions/apex-typed.key"))
+}
+console.log("\n## dd: one that only reads is free, also in a pipeline that prints")
+{
+  const engine = make()
+  const effect = (...call: string[]) => run(engine, "shell", call).event.effect
+  check("alone, and into what prints it", effect("dd if=a bs=1 count=4") === "allow" && effect("cd /x", "dd if=a skip=1 2>/dev/null", "xxd -l 16") === "allow" && effect("dd if=a", "head -c 3", "od -c") === "allow")
+  check("into what keeps it or runs it: asks", [["dd if=a", "tee /dev/sda"], ["dd if=a", "sh"], ["dd if=a", "cat > /dev/sda"], ["dd if=a", "ssh h 'cat > x'"], ["dd if=a", "xxd -r - out"], ["dd if=a", "python3 -"]].every((call) => effect(...call) === "ask"))
 }
 
 console.log("\n## What the report stores")

@@ -44,6 +44,7 @@ import { FANOUT_METADATA_KEY, markFanoutAnswered, markFanoutChild } from "./fano
 import { formatModel, type Catalog, type ModelChoice } from "./model-tiers.js"
 import { featureOff, hostHas } from "./compat.js"
 import { pluginLog } from "./plugin-log.js"
+import { noteTask } from "./typed-ledger.js"
 import { outboundRedact, redactHandler } from "../redact.js"
 import { serverRequest } from "./memory-fork.js"
 
@@ -377,6 +378,7 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
           let outcome: Terminal | "wake" | "abort" | "deadline"
           const watch = watchRun(child.id, typeof last === "number" ? last : 0)
           try {
+            noteTask(child.id, sent)
             await run(ctx.session.prompt({ sessionID: child.id as never, text: sent } as never) as Effect.Effect<unknown, unknown>)
             outcome = await Promise.race([watch.done, woken, aborted, timer])
           } catch (error) {

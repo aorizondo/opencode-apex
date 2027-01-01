@@ -32,7 +32,7 @@ const DISK_DEVICE = /^\/dev\/(?:sd|nvme|vd|hd|mmcblk)/
 // The parser reads more spellings, but a text it reads differently from the shell could hide a command. So a command that
 // 2.5.5 raised is still raised, whatever the parser says: test/risk-shell-floor.test.ts compares this with a frozen copy of
 // 2.5.5. That keeps its false alarms too (`rm "a -r b"`). Same meaning as then, rewritten where the time grew with the
-// square of the length.
+// square of the length. One thing is let go on purpose: a `dd` that only reads (`onlyReads`).
 
 /** Commands that put their argument command in front of the rules: `FOO=1 rm -rf x`, `nohup rm -r x`, `timeout 5 rm -r x`. */
 const TEXT_WRAPPERS =
@@ -115,9 +115,28 @@ function textRunsDownload(text: string): boolean {
   return false
 }
 
-/** The destructive pattern a shell command hits, if any. Throws on a text beyond reason (shellRuns): the class then asks. */
-export function destructivePattern(command: string): string | undefined {
+// --- dd as a reader ---
+//
+// 2.5.5 raised every `dd`. One that names no output writes to the screen or to a pipe, so it only reads (`dd if=a bs=1 count=4`).
+// That holds for a command written out in full, in one of these spellings. A variable may be a value (`if=$F`), not an operand
+// (`dd if=a $X`); a wrapper or a substitution keeps asking.
+
+const DD_VALUE = `(?:[\\w./:,%+~=-]|\\$(?=\\w)|\\$\\{\\w+\\}|\\$\\(\\([\\w +*/%$-]*\\)\\)|"[^"\`\\\\(@]*"|'[^']*')*`
+const DD_READ = new RegExp(`^\\s*(?:(?:/usr)?/bin/)?dd(?:\\s+(?:if|[io]?bs|cbs|skip|[io]?seek|count|status|conv|[io]flag)=${DD_VALUE}|\\s+<\\s*(?![<(&\\s])${DD_VALUE}|\\s+(?:[12&]?>\\s*/dev/null|2>&1))+\\s*$`)
+/** What may stand in the same call: these print what they get. The others may keep it or run it (`dd if=a | sh`, `| tee /dev/sda`). */
+const DD_COMPANION =
+  /^\s*(?:cd|ls|stat|test|\[|true|sleep|echo|printf|cat|head|tail|wc|cut|tr|grep|od|hexdump|strings|cmp|cksum|md5sum|sha\d{1,3}sum|b2sum|base64|xxd(?:\s+-[a-qs-z]+(?:\s*\d+)?)*\s*$)(?![\w./-])(?:[^<>`$;&|]|\$(?!\()|[12&]?>\s*\/dev\/null|2>&1)*$/
+
+const onlyReads = (command: string, call: readonly string[]): boolean =>
+  DD_READ.test(command) && call.every((other) => DD_READ.test(other) || DD_COMPANION.test(other))
+
+/**
+ * The destructive pattern a shell command hits, if any. `call`: every command of its call, since a pipeline arrives in pieces.
+ * Throws on a text beyond reason (shellRuns): the class then asks.
+ */
+export function destructivePattern(command: string, call: readonly string[] = [command]): string | undefined {
   const runs = shellRuns(command)
+  if (onlyReads(command, call)) return undefined
   for (const form of [...runs.map((run) => run.form), ...textForms(command)]) {
     for (const pattern of DESTRUCTIVE_SHELL) if (wildcardMatch(form, pattern)) return pattern
     for (const [test, name] of DESTRUCTIVE_FORMS) if (test.test(form)) return name
@@ -152,7 +171,7 @@ export function pipedDownload(resources: readonly string[]): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// The newer classes (report mode by default)
+// The classes that only report by default
 // ---------------------------------------------------------------------------
 
 type Rule = readonly [RegExp, string]
@@ -162,7 +181,7 @@ const PACKAGE_RUNNER = /^(?:npx|bunx|pnpx|(?:pnpm|yarn|npm) (?:dlx|exec|x))(?:\s
 const VERSION_SUFFIX = /^((?:@[\w.-]+\/)?[\w.-]+)@[\w.^~-]+(?=\s|$)/
 
 /** The commands that really run, without wrapper or `sudo`, and also without the package runner in front. */
-function outboundForms(command: string): string[] {
+export function outboundForms(command: string): string[] {
   const forms = new Set<string>()
   for (const { form, outer } of shellRuns(command)) {
     if (outer) continue

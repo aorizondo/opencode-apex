@@ -27,7 +27,8 @@ import { resolveRootSessionID } from "./core/advisor-session.js"
 import { cancelForm, createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import { featureOff, hostHas } from "./core/compat.js"
 import { pluginLog } from "./core/plugin-log.js"
-import { createUiPresence, parsePresence } from "./core/ui-presence.js"
+import { createUiPresence, parsePresence, sharePresence, windowPresent } from "./core/ui-presence.js"
+import { attestTyped } from "./core/typed-ledger.js"
 import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
 import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type ClashChoice } from "./core/advisor-forms.js"
 import { renderSessionCard } from "./core/advisor-ask.js"
@@ -641,6 +642,8 @@ export function register(
     const presence = createUiPresence({
       onAttach: (client, instance) => pluginLog("info", `apex ui attached: ${client} (${instance})`),
     })
+    const unshare = sharePresence(presence)
+    yield* Effect.addFinalizer(() => Effect.sync(unshare))
 
     // --- Comando /apex-plan-approve -----------------------------------------------
     yield* ctx.command.transform((editor) => {
@@ -859,6 +862,8 @@ export function register(
           presence.report(parsed)
           return { status: "ok" }
         }),
+      // Lo que la persona mandó desde la caja de una ventana (core/typed-ledger.ts).
+      "typed.attest": (input: unknown) => Effect.sync(() => attestTyped(input, { isPresent: windowPresent })),
     } as never)
 
     emitSettings = (name, data) => {

@@ -122,7 +122,7 @@ export function wildcardMatch(value: string, pattern: string): boolean {
 const isUniversal = (pattern: string): boolean => /^\*+(?: \*)?$/.test(pattern)
 
 /** Actions whose resource is the thing being judged (a command, a path, an address): a rule on every resource is a blanket one. */
-const RESOURCE_ACTIONS = new Set(["shell", "external_directory", "read", "edit", "webfetch"])
+const RESOURCE_ACTIONS = new Set(["shell", "external_directory", "read", "edit", "webfetch", "opencode_api"])
 
 /**
  * A rule is *specific* when the person aimed it at something: an action pattern that is not `*`, and, for the actions

@@ -38,7 +38,7 @@ Look at what apex remembers, in OpenCode:
 | `read`, `edit`, `write`, `patch` | The exact file |
 | `webfetch` | The origin of the URL, or the exact URL when the host is `localhost`, private, `*.internal` or an IP address. A GET or HEAD covers only GET and HEAD. Your own "once" on another method covers only that method; from the advisor, a POST, PUT, PATCH or DELETE is asked every time. An older grant with no method counts as GET and HEAD |
 
-What you approve lasts `ttlDays` and each use extends it. What the advisor allowed lasts 24 hours from that moment, and using it does not extend it; when you approve the same thing yourself, the grant becomes yours. What it allows in the [risk classes](SWARM.md#risk-classes) `publish-push`, `deploy`, `upload-exfil`, `credentials` and `external-messaging`, when you turned them on, is never remembered.
+What you approve lasts `ttlDays` and each use extends it. What the advisor allowed lasts 24 hours from that moment, and using it does not extend it; when you approve the same thing yourself, the grant becomes yours. What it allows in the [risk classes](SWARM.md#risk-classes) `publish-push`, `deploy`, `upload-exfil`, `credentials` and `external-messaging`, when you turned them on, is never remembered, and neither is its allow of any call that needs [your own words](ADVISOR.md#who-can-authorise): only a grant of yours answers those.
 
 Never remembered: destructive commands; commands with quotes, `$`, `*` or shell wrappers; names that look like secrets; any other action. A deny, an `ask` forced by a [guard](GUARD.md) rule or by a parallel session, and a request that carries a reason are never turned into allow.
 

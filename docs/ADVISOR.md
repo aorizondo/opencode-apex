@@ -1,7 +1,7 @@
 # Advisor: a second model answers permission prompts
 
 When OpenCode would stop and ask "may this tool run?", the advisor asks a separate, cheap model instead. It applies the
-answer (allow or deny) or shows it next to the prompt. The same module also hosts apex's learning: after a session, a
+answer (allow, deny, or leave it to you) or shows it next to the prompt. The same module also hosts apex's learning: after a session, a
 librarian model saves what is worth keeping in a wiki, and the next prompts get the matching entries back.
 
 ## Turn it on or off
@@ -31,8 +31,9 @@ Use a cheap model first and a fallback second, and let the advisor judge only ri
 A permission that would have asked you is now answered by the advisor. If no answer arrives in `timeoutMs`, you get the normal
 prompt. `/advisor-stats` shows what it decided.
 
-The advisor can also **defer**: it leaves the decision to you, and the prompt shows its reason. It is told to defer messages to other
-people, publishing and deploys that you did not ask for in the conversation. A defer is not cached and creates no grant. To answer a
+The advisor can also **defer**: it leaves the decision to you, and the prompt shows its reason. It is told to defer when in doubt, and
+messages to other people, publishing and deploys that you did not ask for in the conversation. apex itself turns its allow of a risky call
+into a defer when nothing you typed approves it: [who can authorise](#who-can-authorise). A defer is not cached and creates no grant. To answer a
 risk class always yourself, set it to `person`: [risk classes](SWARM.md#risk-classes).
 
 ## Options
@@ -84,7 +85,7 @@ home folder; if the file does not exist it is created with the default template.
   allow covers only GET and HEAD to that origin, and any other method never becomes a grant, so it is asked each time. Grants
   from the advisor last 24 hours.
 - **It does not read tool outputs or the model's reasoning.** It gets your messages, the agent's final texts and tool call
-  summaries, redacted. Only your messages carry authority.
+  summaries, redacted. Only what you typed carries authority (see [Who can authorise](#who-can-authorise)).
 - **A wrong allow is possible.** It is a model. Use the [guard](GUARD.md) for rules that must never bend.
 - **Learning writes to a wiki.** By default only what quotes your own words is written without approval. Everything else waits
   in `/learn-pending`.
@@ -112,7 +113,7 @@ your session (agent ↔ you)
 ├── subagent A → tool call          ├─► ONE advisor session for the whole tree ─► agent apex-advisor
 └── subagent B → tool call         ─┘     (full history, cheap model)
                                                    │
-                                    apex_advisor_decide(requestID, allow | deny + reason)
+                                    apex_advisor_decide(requestID, allow + quote | deny + reason | defer)
 ```
 
 1. A tool call in any session of the tree reaches the hook.
@@ -126,7 +127,8 @@ your session (agent ↔ you)
 4. Otherwise apex finds the root of the session tree (following parents up, at most 25 levels) and uses or creates the advisor
    session for that root.
 5. It sends the request there as a prompt. The advisor agent answers by calling `apex_advisor_decide` with the request id and
-   `allow`, or `deny` plus a reason. A deny without a reason is rejected.
+   `allow`, `deny` plus a reason, or `defer` (you decide). A deny without a reason is rejected. To allow a
+   [risky call](#who-can-authorise) it must also quote your words.
 6. apex applies the answer according to `decisive` and writes it to an audit log (the last 100 decisions, in plugin storage).
 
 ### The advisor agent and its session
@@ -172,9 +174,10 @@ module (or, with `modules.swarm` off, by the advisor module). `apex_swarm_models
 Each permission carries a short summary of what the session tree did since the advisor last saw it. Code decides what goes
 in; no model call is involved.
 
-- `[user]`: your own messages, verbatim (clipped at 600 characters). The only source with authority.
-- `[event]`: text apex itself delivered (hidden notes) and the prompts of OpenCode automations. It is data, and does not count as a
-  user turn.
+- `[user]`: what you typed in a window that apex's part runs in (clipped at 600 characters). The only source with authority.
+- `[unmarked]`: a message that may be yours or not, such as anything typed in the terminal client or on the phone.
+- `[event]`: what somebody else wrote: text apex delivered (hidden notes), prompts of automations and plugins, the voice agent's turns
+  of a call, and what you quote or paste (`[event] quoted:`, clipped at 200).
 - `[agent]`: the text the agent wrote at the end of a message (clipped at 300). Reasoning is never included.
 - `[tool]`: the tool name, a summary of its arguments, its status and the first line of its error. Outputs are never included.
   Identical calls in a row are grouped (`×3`).
@@ -184,14 +187,80 @@ out, the most recent part first; older new items are dropped and marked `… +N 
 in the machine registry (`<state>/opencode/apex/sessions/<rootID>.json`). If the advisor session is recreated, the window
 starts again.
 
+## Who can authorise
+
+OpenCode gives the same type to a prompt you type and to one sent by a plugin, an automation or the API, and nothing in the message tells them
+apart. So two witnesses must agree that you typed it:
+
+- **The window.** apex's part in OpenCode Desktop or Web sees the box being sent. It reports the session, the length and a fingerprint of the text
+  to apex on the server, the same way the message itself goes. The text is not in the report, and a text with `name=[secret:value]` is not reported at all.
+- **The server.** It sees a message with that same fingerprint enter that session, within 10 seconds.
+
+They are matched one to one, in memory. Once OpenCode has stored the message, and only if it still reads the same, apex keeps its ID and a digest of the stored text
+(`<state>/opencode/apex/sessions/apex-typed.json`, made with a random key of this install in `apex-typed.key`; both readable only by you; the last 5,000, for 60 days).
+So nothing made from a text before apex took a credential out of it reaches the disk. A message that was changed, by you in the queue or by the redaction, stops counting. apex splits each message by author and labels every part,
+here and in the `{{conversation}}` block:
+
+| Label | What it is | What it can do |
+| --- | --- | --- |
+| `[user]` | The text of the box, typed or pasted , in an OpenCode Desktop or Web window where apex's part is enabled | Authorise a call |
+| `[unmarked]` | No window vouches for it: the terminal client, the phone, `opencode run`, an API call, your turns in a live voice call, a prompt still waiting in the queue, every comment on a quote, a file or a note (a window plugin can attach one with its own text), and every message from before this version | Explain the task. Never enough for a risky call |
+| `[event]`, `[agent]`, `[tool]` | Other programs, the voice agent, quotes (`>`), fenced blocks, pasted logs, the agent and its tools | Context only |
+
+**Risky calls** destroy, publish, deploy, upload, touch credentials, write to other people, change something in another service, run a download or could not be
+parsed. The advisor may allow one only by quoting a whole `[user]` sentence that approves it, and apex looks it up in what you typed in the root session.
+Without them the allow becomes a **defer**: you get the prompt, with the reason (`⚖ apex.advisor: defer — publishes; …`). It is never denied for that.
+Everything else (reads, project edits, tests, builds, local git) is decided as before.
+
+- **A quote is one or more whole sentences**, never a piece: "push to main" out of "don't push to main yet" does not count. A line break does not end a sentence, blank lines included, and neither does a point after a bare "no" ("Do not. Push to main now" is one), nor after a negation such as "no se usa" ("Ese directorio no se usa. Borra la carpeta dist." is one: quote both sentences together). Text between quotation marks or
+  in a `>` block is somebody else's: it never counts.
+  A short answer ("yes", "sí, publícalo", "procede") counts only as the whole of your latest message: any later message of the session ends it, sent or still in the queue,
+  unless apex or an automation is known to have sent it. Whether the sentence is a yes to this very call is for the
+  advisor to judge: its instructions say that a negated, conditional or already used order is not one.
+- **You can take an order back.** For these calls the advisor reads further back (up to 20 messages, 5,000 characters) and sees everything you wrote after the order.
+  If a later message that may be yours did not fit, was cut, or waits in the queue since before a restart, the older order does not count and the call is left to you (a notice from another plugin, marked as machine text by its sender, counts as shown even when cut). The same goes with
+  `conversationContext: false`. An allow kept for the next identical call ends with your next message.
+- **Your own answer to a prompt counts too.** When you allow a risky call yourself, the advisor may allow the next one of the same kind with no quote: the same risk
+  class, the same program (`rm`) or tool and the same folders, in that session and its subagents. A yes to one inside the project is none to one outside, one outside is good for
+  that folder only, and one whose targets cannot be told (`rm -rf "$DIR"`, `xargs rm`, something straight in your home) is good for no other. Folders are compared as written, without following links: a link inside the project that points outside counts as inside. It still judges each one and is told what you allowed. This ends with the next
+  message to the session, or to one of its subagents when a window shows that subagent or vouches for the message (an orchestrator's follow-up to a subagent no window shows does not end it), that apex or an automation did not send, a "Deny", two hours, or a restart. It never covers publishing, deploys, uploads, secrets, messages to other people, OpenCode itself, or a class set to `person`.
+  OpenCode does not say who answered a prompt, so yours counts only when apex did not send the answer, it took at least a second, a Desktop or Web window was showing that session, and no
+  agent has tried to act on OpenCode itself since your last message. On the phone and in the terminal it does not count.
+- **With nobody to ask** (an automation, `opencode run`), OpenCode turns the prompt into a deny, where the advisor used to allow. Add an allow rule of yours
+  for the commands such a session needs.
+- **Where nothing you type is recognised** (the terminal client, the phone, and a window where apex's part is not enabled), you answer every risky call that asks: `rm -rf`, a `kill`, an MCP tool that writes, and a
+  push, a publish or reading `.env` when your rules or a class make them ask. Add an allow rule to your OpenCode permissions for the ones you do
+  not want to be asked about.
+- **After an update**, OpenCode loads apex's part in the window only once you reload it and press **Enable**. Until then apex recognises none of your messages. The first time that
+  costs you a prompt, it tells you in the chat, once per version.
+- **What is risky** is what the [risk classes](SWARM.md#risk-classes) recognise, all but `outside-project` and `mcp-unknown`, where the advisor judges
+  whether the call is harmless. Their mode does not matter here: a class that only reports or is `off` raises no ask, but when something else asks, the
+  advisor still needs your words. Two things no class looks at count too: a tool with a word such as `secret`, `token` or `password` in
+  its name, and a plugin's tool that sends or posts.
+- **What they miss** (a script such as `./deploy.sh`, `psql -c 'drop table …'`, `docker rm`, a `.envrc`) is left to the advisor's instructions, which carry the
+  same rule. A `kill` needs no quote when `/proc` shows that this session tree launched every process it hits.
+- **Labels cannot be written from a message.** `[user]` inside any text (a message, a command, a title, a plan, a question of a work agent) reaches
+  the advisor as `(user)`.
+- **Spoken approvals** in a voice call do not go through here: the call reads your yes itself and answers the permission.
+- **It can still be forged.** A program that runs as your user can call the same RPC as the window, type in it for you, or write apex's file. An agent that tries it in plain
+  sight is asked, also under a plain `shell: allow`: the class [`opencode-api`](SWARM.md#risk-classes) covers a write to OpenCode's API, its password, its page in a browser, keys and clicks
+  sent to the desktop, and writes to its database or to apex's record. Not seen: the same thing inside a script file the agent wrote, or built by code. An agent with an unrestricted shell under your user
+  can be slowed down, not stopped. To stop it, run it as another user or in a container.
+- **`swarm.safeDefaults: false` turns that class off too**, unless you set `risk.classes["opencode-api"]`. Then, under a plain `shell: allow`, an agent can forge the window's report and a
+  message of yours with no prompt at all. If you turn the defaults off, keep `"risk": { "classes": { "opencode-api": "advisor" } }`.
+- **[Grants](GRANTS.md) answer before the advisor.** For a risky call only yours do: the advisor makes none, and one it made
+  before this rule no longer counts.
+- With your own `advisor.system`, the labels and the check apply, but your text must tell the advisor about `quote` (whole sentences) and `defer`. Without a quote, every risky
+  allow becomes a defer.
+
 ## `/advisor-stats`
 
 Shows the advisor's last evaluations (the audit log keeps the last 100). The reply arrives as a synthetic message:
 
 ```text
-[apex · advisor] last 12 evaluations (max 100 in the log)
+[apex · advisor] last 14 evaluations (max 100 in the log)
 decisions: 10 (allow 8 · deny 2) · from cache: 3 · average latency: 840 ms
-no decision (timeout or error): 1 · skipped by breaker: 1
+no decision (timeout or error): 1 · left to you: 2 · skipped by breaker: 1
 model in use: opencode/example-model · candidate 0
 consecutive failures: 0 · breaker: closed · times opened: 0
 quota blocks: none
@@ -242,18 +311,20 @@ How to read it:
 ## Permission granted in plain chat
 
 If you type "you can run `git push` without asking from now on" as a normal message, nothing in OpenCode turns that into a
-rule. With `conversationContext: true`, the advisor still sees it: before asking, apex adds your last `conversationMessages`
+rule. With `conversationContext: true`, the advisor still sees it, and if you typed it in Desktop or Web it counts as
+approval when apex recognises it ([Who can authorise](#who-can-authorise)): before asking, apex adds your last `conversationMessages`
 messages from the real conversation (the root of the tree) as a `{{conversation}}` block.
 
 - Only messages of type `user`. Never anything the model or a tool wrote, which would be a prompt-injection path ("the user
   already approved this" inside a tool result).
 - Each message goes through redaction first, then is clipped to 400 characters. The block is at most 2000 characters. Older
-  messages are marked `… +N earlier`.
+  messages are marked `… +N earlier`. For a risky call the limits are 20 messages, 600 and 5000 characters.
 - The block is not part of the cache key (it changes on every request, so the cache would almost never hit). A verdict
   cached in the last 10 minutes is reused even after you write something new. With `decisive: true` (the default) a
   cached `deny` blocks the call with no prompt until it expires, 10 minutes after it was decided. To get past it, wait,
   or add an allow rule for that call to your OpenCode permissions: a call already allowed does not reach the advisor
   (unless `evaluate: "all"`). With `decisive: false` the prompt still appears and you answer it.
+- A `defer` is not cached, and a cached allow of a risky call is reused only if your words authorised it and you have written nothing since.
 - It informs only that one decision. Say it again, or use "Always allow", if you want it remembered beyond the 10-minute cache.
 
 ## Killing processes: whose process is it?
@@ -439,13 +510,11 @@ kept on the proposal and shown by `/learn-show`, the approval form and the Propo
 To see what this level would have written from your own past proposals, without writing anything, run
 `scripts/learn-replay.ts` from a checkout of the repository (its header explains the arguments).
 
-**Your own words.** At every level, a `[user]` line holds only what apex can tell you wrote. OpenCode does not mark a prompt you
-typed: it stores a message's metadata as the sender gave it, and a plugin may change it. So apex counts a message as yours only
-when it carries the keys OpenCode Desktop (and Web) writes on a typed prompt (`agent`, `model`, `displayText`) and no other key.
-The mark is not proof (any program can write the same keys). What you type in the terminal client or with `opencode run`, and your
-turns in a voice call, carry no mark: they are `[unmarked]` lines. They count as your turns and learning proposes from them, but
+**Your own words.** At every level, a `[user]` line holds only what apex can tell you wrote: what you typed in a Desktop or Web window where
+apex's part is enabled, as for the advisor ([Who can authorise](#who-can-authorise)). What you type in the terminal client, on the phone or with `opencode run`, your
+turns in a voice call, and every message from before this version are `[unmarked]` lines. They count as your turns and learning proposes from them, but
 what rests on them always waits for you, at every level. A message with another program's mark is `[event]`. In your own message,
-the passages you quote (`>` lines, a comment on a selection), fenced blocks and pasted log lines are `[event]` too.
+the passages you quote (`>` lines, a selection), fenced blocks and pasted log lines are `[event]` too, and a comment attached to it is `[unmarked]`.
 
 Skills are never written automatically at any level.
 

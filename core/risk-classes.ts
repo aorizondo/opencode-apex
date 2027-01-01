@@ -7,12 +7,12 @@
  * lowers anything. An `ask` that falls in a class of the person is marked too, so nothing later answers it for them.
  *
  * MODES, per class:
- *   - `advisor`: asks; the advisor answers first, then the person. Default of the five older classes.
+ *   - `advisor`: asks; the advisor answers first, then the person. Default of the classes in ENFORCED_CLASSES.
  *   - `person`: asks; the advisor never answers.
- *   - `report`: changes nothing, records what it would have asked (core/risk-report.ts). Default of the newer classes.
+ *   - `report`: changes nothing, records what it would have asked (core/risk-report.ts). Default of the others.
  *   - `off`.
  * `risk.classes.<id>` sets `advisor`, `person` or `off`, from the person's global config only. `swarm.safeDefaults: false`
- * turns off the older classes that `risk.classes` does not name.
+ * turns off the ones that ask by default and that `risk.classes` does not name.
  *
  * WHO. Every agent, a repository's own included, except the advisor and the librarian: apex denies them everything outside their
  * job, and only the person's own `guard.agents.<id>` allow opens more (LOCKED_AGENT_IDS, core/helper-lock.ts). Apex's other
@@ -42,8 +42,11 @@ import { insideDir } from "./temp-access.js"
 import { LOCKED_AGENT_IDS } from "./helper-lock.js"
 import { personVerdict, type PersonRules } from "./person-rules.js"
 import { notePermissionReason } from "./permission-record.js"
-import { ENFORCED_CLASSES, markOneUse, markRisk, ONE_USE_CLASSES, RISK_CLASSES, type RiskClassId, type RiskMark } from "./risk-mark.js"
+import { ENFORCED_CLASSES, markOneUse, markRisk, ONE_USE_CLASSES, RISK_CLASSES, setClassifier, type RiskClassId, type RiskMark } from "./risk-mark.js"
 import { classifyMcpTool, mcpNamespace, messagingVerb } from "./risk-mcp.js"
+import { BROWSER_TOOL, onOpenCodePage } from "./opencode-page.js"
+import { noteOutside, noteTouched } from "./own-answers.js"
+import { opencodeRisk } from "./risk-opencode.js"
 import { recordRisk } from "./risk-report.js"
 import { credentialCommand, credentialPath, deployCommand, destructivePattern, isLoopbackUrl, messagingCommand, pipedDownload, publishCommand, uploadCommand } from "./risk-shell.js"
 import { speaking } from "./language.js"
@@ -70,9 +73,9 @@ export function unknownRiskClasses(config: RiskConfig): string[] {
 
 /** The mode of every class, from the config in force. */
 export function riskModes(config: RiskConfig): RiskModes {
-  const older = config.swarm?.safeDefaults === false ? "off" : "advisor"
+  const asking = config.swarm?.safeDefaults === false ? "off" : "advisor"
   return Object.fromEntries(
-    RISK_CLASSES.map((id) => [id, config.risk?.classes?.[id] ?? ((ENFORCED_CLASSES as readonly string[]).includes(id) ? older : "report")]),
+    RISK_CLASSES.map((id) => [id, config.risk?.classes?.[id] ?? ((ENFORCED_CLASSES as readonly string[]).includes(id) ? asking : "report")]),
   ) as Record<RiskClassId, RiskMode>
 }
 
@@ -86,6 +89,8 @@ export interface RiskQuery {
   readonly resources: readonly string[]
   readonly incoming: Effect3
   readonly metadata?: Readonly<Record<string, unknown>>
+  /** The browser of this session is on OpenCode's own page (core/opencode-page.ts). */
+  readonly onPage?: boolean
 }
 
 /** What a class saw in a call. `rule` is a static label: never a piece of the command, a path or an input. */
@@ -109,6 +114,10 @@ export interface RiskEngineOptions {
   readonly ownServers: readonly string[]
   /** OpenCode's temp dir: `external_directory` there is not asked (the temp-access hook would lift it anyway). */
   readonly tempDir: string
+  /** The addresses OpenCode answers at (core/opencode-page.ts), read when asked. */
+  readonly origins?: () => readonly string[]
+  /** Is the server's password in the environment that commands inherit? Read when asked. Default: this process, which is the server. */
+  readonly passwordInEnv?: () => boolean
 }
 
 export interface RiskEngine {
@@ -122,35 +131,42 @@ export interface RiskEngine {
   readonly personClass: (query: RiskQuery) => RiskClassId | undefined
   /** The call falls in an enforced class whose allows are never remembered (ONE_USE_CLASSES). May throw. */
   readonly oneUse: (query: RiskQuery) => boolean
+  /** Every class the call falls in, whatever its mode and its effect. May throw. */
+  readonly classes: (query: RiskQuery) => readonly RiskClassId[]
+  /** The call acts on OpenCode itself, also when the person's own rule allows it. May throw. */
+  readonly touches: (query: RiskQuery) => boolean
   /** The ask for a call whose `decide` threw, or null when no enforced class covers that kind of call. */
   readonly failSafe: (query: RiskQuery) => RiskVerdict | null
   /** The MCP server of an action, or undefined when it is not an MCP tool of a server apex judges. */
   readonly mcpOf: (action: string) => { server: string; tool: string } | undefined
 }
 
-type Family = "shell" | "external_directory" | "read" | "edit" | "webfetch" | "artifact_publish" | "mcp"
+type Family = "shell" | "external_directory" | "read" | "edit" | "webfetch" | "opencode_api" | "artifact_publish" | "mcp"
 
 /** Most specific first: a call that hits several classes carries the first one. */
 const ORDER: readonly RiskClassId[] = [
-  "destructive-shell", "remote-code", "opaque-shell", "credentials", "upload-exfil", "publish-push", "deploy",
+  "destructive-shell", "remote-code", "opencode-api", "opaque-shell", "credentials", "upload-exfil", "publish-push", "deploy",
   "external-messaging", "outside-project", "mcp-write", "mcp-unknown",
 ]
 
 /** The classes that judge each kind of call, for the fail-safe. */
 const FAMILY: Readonly<Record<Family, readonly RiskClassId[]>> = {
-  shell: ["destructive-shell", "remote-code", "opaque-shell", "credentials", "upload-exfil", "publish-push", "deploy", "external-messaging"],
+  shell: ["destructive-shell", "remote-code", "opencode-api", "opaque-shell", "credentials", "upload-exfil", "publish-push", "deploy", "external-messaging"],
   external_directory: ["outside-project", "credentials"],
-  read: ["credentials"],
-  edit: ["credentials"],
-  webfetch: ["upload-exfil"],
+  read: ["opencode-api", "credentials"],
+  edit: ["opencode-api", "credentials"],
+  webfetch: ["opencode-api", "upload-exfil"],
+  opencode_api: ["opencode-api"],
   artifact_publish: ["publish-push"],
   mcp: ["mcp-write", "mcp-unknown", "external-messaging"],
 }
 
 /** OpenCode's own actions, never an MCP tool. `artifact_publish` could be one: server `artifact`, tool `publish`. */
-const NATIVE: ReadonlySet<string> = new Set(["shell", "external_directory", "read", "edit", "webfetch"])
+const NATIVE: ReadonlySet<string> = new Set(["shell", "external_directory", "read", "edit", "webfetch", "opencode_api"])
 
 const WRITE_METHODS = /^(?:POST|PUT|PATCH|DELETE)$/i
+
+const passwordInEnv = (): boolean => Boolean(process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD)
 
 export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
   const own = new Set(options.ownServers.map(mcpNamespace))
@@ -185,6 +201,14 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
     return undefined
   }
 
+  const onOpenCode = (query: RiskQuery, resources: readonly string[]): string | undefined =>
+    opencodeRisk(query.action, resources, query.metadata, query.resources.length === 1, {
+      onPage: query.onPage === true,
+      passwordInEnv: (options.passwordInEnv ?? passwordInEnv)(),
+      // Only a browser tool is asked where it goes.
+      ...(BROWSER_TOOL.test(query.action) ? { origins: options.origins?.() ?? [] } : {}),
+    })
+
   /** What one class sees in the call, whatever its mode. */
   const find = (id: RiskClassId, query: RiskQuery): Omit<RiskFinding, "id"> | null => {
     const { action, resources } = query
@@ -198,13 +222,18 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
     }
     switch (id) {
       case "destructive-shell":
-        return shell(destructivePattern)
+        return shell((command) => destructivePattern(command, resources))
       case "remote-code":
         // The pipe is invisible to the patterns; the call's resources together show it. A person's explicit rule on
         // the interpreter (`"sh": allow`) or the downloader covers the call.
         return action === "shell" && pipedDownload(resources) && !resources.some((resource) => ruled(query, resource))
           ? { rule: "ask shell <download> | <interpreter>" }
           : null
+      case "opencode-api": {
+        const left = resources.filter((resource) => !ruled(query, resource))
+        const label = left.length > 0 ? onOpenCode(query, left) : undefined
+        return label ? { rule: `ask ${action} ${label}` } : null
+      }
       case "opaque-shell":
         // OpenCode sends `metadata.reason` only for a command its scanner could not parse.
         return shell(() => (query.metadata?.reason ? "<not parsed>" : undefined))
@@ -258,6 +287,9 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
   const personClass: RiskEngine["personClass"] = (query) => (exempt(query) ? undefined : personIds.find((id) => find(id, query)))
   const oneUse: RiskEngine["oneUse"] = (query) => !exempt(query) && oneUseIds.some((id) => find(id, query))
 
+  const classes: RiskEngine["classes"] = (query) => ORDER.filter((id) => find(id, query))
+  const touches: RiskEngine["touches"] = (query) => onOpenCode(query, query.resources) !== undefined
+
   const decide: RiskEngine["decide"] = (query) => {
     if (!applies(query)) return null
     let first: RiskVerdict | null = null
@@ -300,7 +332,7 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
     return id ? { effect: "ask", id, route: routeOf(id), rule: `ask ${own.length > 0 ? query.action : "mcp"} (check failed)`, failed: true } : null
   }
 
-  return { enforcing: enforcedIds.length > 0, decide, report, personClass, oneUse, failSafe, mcpOf }
+  return { enforcing: enforcedIds.length > 0, decide, report, personClass, oneUse, classes, touches, failSafe, mcpOf }
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +343,8 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
 export interface RiskEvent {
   readonly sessionID: string
   readonly agent?: string
+  /** The tool call it belongs to. */
+  readonly source?: unknown
   readonly action: string
   readonly resources?: readonly string[]
   readonly metadata?: Readonly<Record<string, unknown>>
@@ -332,7 +366,10 @@ export function applyRiskClasses(
   const before = event.effect
   if (before === "deny") return null
   const resources = event.resources ?? []
-  const query: RiskQuery = { agent: event.agent, action: event.action, resources, incoming: before, metadata: event.metadata }
+  if (event.action === "external_directory") noteOutside(event)
+  const query: RiskQuery = { agent: event.agent, action: event.action, resources, incoming: before, metadata: event.metadata, onPage: onOpenCodePage(event.sessionID) }
+  markTouched(engine, query)
+  setClassifier(event, (some) => engine.classes({ ...query, resources: some }))
   if (before === "ask") {
     markAsk(event, engine, query)
     return null
@@ -371,6 +408,17 @@ export function applyRiskClasses(
     rule: `risk ${verdict.id}: ${verdict.rule}`,
   })
   return before
+}
+
+/** A call that acts on OpenCode itself could answer prompts for the person: his own answers stop counting (core/own-answers.ts). */
+function markTouched(engine: RiskEngine, query: RiskQuery): void {
+  let touched = true
+  try {
+    touched = engine.touches(query)
+  } catch {
+    // Not checked: as if it did. The check that decides logs the error.
+  }
+  if (touched) noteTouched()
 }
 
 /** Marks a call whose allow must not be remembered. When the check fails it is marked too. */

@@ -17,7 +17,7 @@ import { isApexOriginPrompt, parseSecretCaptures, replaceValueForms, rewriteText
 /** How long a queued prompt stays in the buffer if it never shows in the context. */
 export const QUEUED_TTL_MS = 10 * 60_000
 
-interface QueuedPrompt {
+export interface QueuedPrompt {
   /** The message ID the hook provides; absent on hosts that do not provide one. */
   readonly messageID?: string
   /** The text after secret scrubbing (`name=[secret:name]`, never the value). */
@@ -76,7 +76,7 @@ export function noteQueuedPrompt(
 }
 
 /**
- * The queued texts of a root that the context does not show yet, oldest first, at most `max` (the newest).
+ * The queued prompts of a root that the context does not show yet, oldest first, at most `max` (the newest).
  * An entry leaves the buffer once its message appears in `session.context`: when either its message ID (if the
  * hook gave one) or its text is in the context. Expired entries are dropped too.
  */
@@ -85,7 +85,7 @@ export function takePendingQueued(
   context: { readonly ids: ReadonlySet<string>; readonly texts: ReadonlySet<string>; readonly hasIDs: boolean },
   max: number,
   now: number = Date.now(),
-): string[] {
+): readonly QueuedPrompt[] {
   const list = buffers.get(rootID) ?? []
   const kept = list.filter((entry) => {
     if (now - entry.at > QUEUED_TTL_MS) return false
@@ -94,7 +94,7 @@ export function takePendingQueued(
   })
   if (kept.length > 0) buffers.set(rootID, kept)
   else buffers.delete(rootID)
-  return kept.slice(-max).map((entry) => entry.text)
+  return kept.slice(-max)
 }
 
 /** Buffers the person's mid-turn prompts for the advisor. Registered only with the advisor's conversation context. */

@@ -7,13 +7,14 @@
  *   - Existe UNA sesión advisor por ÁRBOL de sesiones: la raíz (sesión
  *     agente-usuario) y todos sus subagentes comparten la misma sesión advisor.
  *   - Ante cada tool call se pide decisión al advisor; el agente responde
- *     llamando a `apex_advisor_decide` con allow o deny+reason.
+ *     llamando a `apex_advisor_decide` con allow, deny+reason o defer (decide la persona).
+ *   - Solo autoriza lo que la persona tecleó: un allow de riesgo sin sus palabras pasa a defer (core/advisor-risk.ts).
  *   - Fase 2 (docs/design/LEARN.md): pistas de fondo al cerrar un turno con señales,
  *     consultas de los agentes de trabajo, fichas de sesión y sesiones relacionadas.
  *     Un choque de escritura en paralelo NO lo decide el advisor: lo pregunta la persona.
  *   - La sesión advisor queda registrada entera → auditoría completa.
  *
- * Vocabulario: aprobar = "allow"; denegar = "deny" + reason. No hay "consejo":
+ * Vocabulario: aprobar = "allow"; denegar = "deny" + reason; dejarlo a la persona = "defer". No hay "consejo":
  * si `decisive` es false, la decisión simplemente no se aplica al permiso.
  */
 
@@ -51,7 +52,10 @@ import { helpersDirectory } from "./core/helper-dir.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
-import { DEFAULT_ACTIVITY_CHARS } from "./core/activity.js"
+import { DEFAULT_ACTIVITY_CHARS, defuseLabels } from "./core/activity.js"
+import { approvedLine, kindOf, QUOTE_LINE, riskOf, settleDecision } from "./core/advisor-risk.js"
+import { approvalOf, noteAnswer, noteCall, outsideOf } from "./core/own-answers.js"
+import { noteUnheard } from "./core/typed-notice.js"
 import { ADVISOR_PLAN_MAX_CHARS, advisorGoalLine, advisorPlanBlock, advisorPlanOfRoot, type AdvisorPlan } from "./plan.js"
 import {
   buildConversationContext,
@@ -67,6 +71,9 @@ import {
   noteAdvisorAnswered,
   noteBackgroundRequest,
   pendingCount,
+  personWords,
+  readConversation,
+  RISKY_CONVERSATION,
   applyAdvisorModel,
   defaultAppliedModels,
   ACTIVITY_CURSOR_KEY,
@@ -343,6 +350,11 @@ interface CacheEntry {
   verdict: "allow" | "deny"
   reason: string
   timestamp: number
+  /**
+   * The person's own words authorised this risky allow: the ID of the last message that could be his then. After another one, or without it
+   * (an entry of 2.5.8 or older), the advisor is asked again.
+   */
+  newest?: string
 }
 
 interface AuditEntry {
@@ -364,6 +376,8 @@ const DEFAULT_PERMISSION_CHARS = 1500
 const DEFAULT_REVIEW_CHARS = 12000
 /** Cap of one resource string in the advisor payload; longer ones are cut. */
 const MAX_RESOURCE_CHARS = 400
+/** Cap of what the advisor is told that the person allowed. */
+const APPROVED_CHARS = 200
 /** Cuts text to `max` chars and marks the cut. */
 const clip = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}...`)
 /** Herramientas que cuentan como respuesta del advisor en su turno. */
@@ -667,7 +681,7 @@ export function register(
     const conversationContext = config.conversationContext ?? true
     const conversationMessages = config.conversationMessages ?? 4
     // Mensajes que la persona envía mientras el agente trabaja (cola del inbox): el advisor los ve (core/queued-prompts.ts).
-    if (conversationContext) yield* registerQueuedPrompts(ctx, conversationMessages)
+    if (conversationContext) yield* registerQueuedPrompts(ctx, Math.max(conversationMessages, RISKY_CONVERSATION.maxMessages))
 
     // Modelos y fallos (LEARN fase 1). El fichero de estado y el enfriamiento son los del swarm.
     const stateFile = config.stateFile ?? defaultStateFile()
@@ -1426,8 +1440,28 @@ export function register(
       )
     }
 
+    // 2f. His own answers to the prompts (core/own-answers.ts). The bus is global: one instance notes each event.
+    yield* ctx.event.subscribe({ types: ["permission.asked", "permission.replied"] } as never).pipe(
+      Stream.runForEach((event) =>
+        Effect.promise(async () => {
+          try {
+            if (claimForInstance(event, "advisor.answers")) await noteAnswer(event as never, (sessionID) => resolveRootSessionID(ctx, sessionID))
+          } catch (error) {
+            console.error(`[apex.advisor] an answer to a prompt could not be noted: ${String(error)}`)
+          }
+        }),
+      ),
+      Effect.forkScoped,
+    )
+
     // 3. Caché de veredictos
     const cache = yield* Effect.promise(() => loadCache(ctx.storage))
+
+    /** A call in a few words, for the advisor: its commands, or the tool and its input. */
+    const whatOf = (e: PermissionEvaluationEvent): string => {
+      const text = e.action === "shell" ? e.resources.join(" && ") : `${e.action} ${JSON.stringify(e.metadata?.input ?? e.resources)}`
+      return clip(redact ? redact(text) : text, APPROVED_CHARS)
+    }
 
     // 4. Hook de permisos → sesión advisor
     yield* ctx.permission.hook("evaluate", (event) =>
@@ -1472,6 +1506,9 @@ export function register(
           return
         }
         const classed = risk !== undefined && !isForcedAsk(e)
+        // If it reaches the person, his answer may stand for the next of the same kind (core/own-answers.ts).
+        const kind = kindOf(e, { project: ctx.location?.directory ?? process.cwd(), outside: outsideOf(e) })
+        if (e.effect === "ask") noteCall(e, { rootID: await resolveRootSessionID(ctx, e.sessionID), kind, what: whatOf(e) })
 
         // Filtro de acciones; por defecto solo cuando el usuario no resolvió ("ask"). A risk class skips the filter.
         if (!classed && !judges(e.action)) {
@@ -1504,7 +1541,7 @@ export function register(
         }
         // Computed BEFORE the cache: the process block (kill-type commands) is part of the key, and the root
         // session too. The conversation is not: a verdict cached in the last 10 minutes is reused even after the
-        // person writes something new in the chat.
+        // person writes something new in the chat (not an allow that rests on his words: see `newest`).
         const processes = processContext
           ? await buildProcessContext(ctx, { sessionID: e.sessionID, action: e.action, resources: e.resources }).catch(
               () => null,
@@ -1534,10 +1571,15 @@ export function register(
         const cacheKey = permissionCacheKey(e, `${processes?.text ?? ""}${planKey}`, rootID)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
+        // A call that needs the person's own words (core/advisor-risk.ts) is served from the cache only when they authorised it.
+        const needsWords = riskOf(e, processes?.text)
         // An allow for what goes out or reads secrets is for one call: it is neither kept nor used again.
         const once = isOneUse(e)
         const cached = cache.get(cacheKey)
-        if (cached && !(once && cached.verdict === "allow") && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+        const reusable = cached?.verdict !== "allow" || (!once && (needsWords === undefined || e.effect === "allow" || cached.newest !== undefined))
+        // Any message since can take the order back, unless apex or an automation sent it.
+        const stillLast = async (newest: string): Promise<boolean> => (await personWords(ctx, rootID)).at(-1)?.id === newest
+        if (cached && reusable && Date.now() - cached.timestamp < CACHE_TTL_MS && (cached.verdict !== "allow" || needsWords === undefined || e.effect === "allow" || (await stillLast(cached.newest!)))) {
           const before = e.effect
           applyDecision(e, cached.verdict, cached.reason, decisive)
           if (e.effect !== "ask") clearPermissionReason(e)
@@ -1553,13 +1595,12 @@ export function register(
           return
         }
 
+        const words = needsWords !== undefined && e.effect === "ask"
         const conversation = conversationContext
-          ? await buildConversationContext(ctx, {
-              rootID,
-              maxMessages: conversationMessages,
-              redact,
-            }).catch(() => "")
-          : ""
+          ? await readConversation(ctx, { rootID, redact, maxMessages: conversationMessages, ...(words ? RISKY_CONVERSATION : {}) })
+          : undefined
+        const rootOf = (sessionID: string) => resolveRootSessionID(ctx, sessionID)
+        const approval = words ? await approvalOf(rootID, kind, rootOf) : undefined
 
         // Fresh activity of the tree: only when a decision is asked. A cache hit does not advance
         // the cursor, so what the advisor has not seen stays pending.
@@ -1568,10 +1609,10 @@ export function register(
         // El plan cuenta dentro del tope de permisos: la actividad se recorta a lo que sobra.
         const planRoom = planText ? planText.length + 1 : 0
         const activity = await takeRootActivity(ctx, rootID, Math.max(0, maxPermissionChars - planRoom), redact, advisorID)
-        const activityText = [planText, activity, relatedBlock].filter((part) => part.length > 0).join("\n")
+        const activityText = [defuseLabels(planText), activity, defuseLabels(relatedBlock)].filter((part) => part.length > 0).join("\n")
 
         // Ask the tree's advisor session
-        const decision = await requestAdvisorDecision(ctx, {
+        const answer = await requestAdvisorDecision(ctx, {
           sessionID: e.sessionID,
           action: e.action,
           resources: e.resources.map((resource) => clip(resource, MAX_RESOURCE_CHARS)),
@@ -1582,13 +1623,13 @@ export function register(
           template,
           location: config.location,
           processes: processes ? clip(processes.text, maxPermissionChars) : undefined,
-          ...(risk ? { risk: riskGuidance(risk.id) } : {}),
-          conversation,
+          risk: [risk ? riskGuidance(risk.id) : "", needsWords !== undefined ? QUOTE_LINE : "", approval ? approvedLine(approval) : ""].filter((line) => line.length > 0).join(" "),
+          conversation: conversation?.text ?? "",
           activity: activityText,
           model: currentModel(),
         })
 
-        if (!decision) {
+        if (!answer) {
           // Sin decisión cuenta como fallo para el cortacircuitos (LEARN fase 1, punto 3).
           const tripped = recordAdvisorFailure("no decision (timeout or error)", failover)
           if (tripped) countStat("advisor", "breakerOpens")
@@ -1610,6 +1651,18 @@ export function register(
         }
 
         recordAdvisorSuccess()
+        const before = e.effect
+        // A call the rules already allow needs no authorisation from the chat (`evaluate: "all"`).
+        const decision: Awaited<ReturnType<typeof settleDecision>> =
+          before === "allow"
+            ? answer
+            : await settleDecision(answer, needsWords, {
+                said: () => personWords(ctx, rootID, redact),
+                shown: conversation?.shown ?? new Set(),
+                // Read again: he may have written, or said no, while the advisor thought.
+                approved: async () => approval !== undefined && (await approvalOf(rootID, kind, rootOf))?.at === approval.at,
+              })
+        if (decision.unheard) void noteUnheard(ctx, rootID)
         if (decision.decision === "defer") {
           // The person answers this one. Nothing is cached and no grant is made, so the next such call is judged again.
           applyDefer(e, decision.reason ?? "", decisive)
@@ -1624,7 +1677,6 @@ export function register(
           })
           return
         }
-        const before = e.effect
         applyDecision(e, decision.decision, decision.reason ?? "", decisive)
         if (e.effect !== "ask") clearPermissionReason(e)
         else if (!decisive) notePermissionReason(e, "not-decisive")
@@ -1632,11 +1684,14 @@ export function register(
         // Un allow del advisor recién decidido (no de caché) puede recordarse como grant.
         if (grantsOptions && decision.decision === "allow" && e.effect === "allow") await recordAdvisorGrant(ctx, e, grantsOptions)
 
-        if (!(once && decision.decision === "allow")) {
+        // An allow that rests on his words is kept until his next message; one that rests on his own answer is not kept.
+        const quoted = needsWords !== undefined && decision.decision === "allow" && before !== "allow"
+        if (!(once && decision.decision === "allow") && !(quoted && decision.newest === undefined)) {
           cache.set(cacheKey, {
             verdict: decision.decision,
             reason: decision.reason ?? "",
             timestamp: Date.now(),
+            ...(quoted ? { newest: decision.newest } : {}),
           })
           await saveCache(ctx.storage, cache)
         }

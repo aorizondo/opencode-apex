@@ -51,6 +51,7 @@ import { memoryForkRoot } from "./memory-fork.js"
 import { pluginLog } from "./plugin-log.js"
 import { sayHidden } from "./hidden-messages.js"
 import { isForcedAsk, markForcedAsk, wasForced } from "./forced-ask.js"
+import { riskOf } from "./advisor-risk.js"
 import { isOneUse, riskMarkOf } from "./risk-mark.js"
 import { isForeignEvent } from "../events.js"
 import { personSay, sayN } from "./speaking.js"
@@ -1281,8 +1282,10 @@ export async function evaluateWithGrants(
   // this very request may answer for them.
   const personOnly = riskMarkOf(event)?.route === "person"
   // 1) Grants guardados: lo que la persona ya concedió (o el advisor permitió).
-  // What goes out or reads secrets: an earlier allow of the advisor was for that one call.
-  const live = liveGrants(store.grants, now, opts.ttlDays).filter((grant) => grant.source === "user" || !isOneUse(event))
+  // What needs the person's own words (core/advisor-risk.ts), or goes out or reads secrets: an earlier allow of the advisor was for that one call.
+  const all = liveGrants(store.grants, now, opts.ttlDays)
+  const advised = all.some((grant) => grant.source === "advisor") && !isOneUse(event) && riskOf(event) === undefined
+  const live = all.filter((grant) => grant.source === "user" || advised)
   const grants = personOnly ? personsExactGrants(live, event.action, event.resources) : live
   const used = grants.length > 0 ? applyGrantsToEvent(event, grants, paths) : undefined
   if (used) {
@@ -1450,7 +1453,7 @@ export async function recordAdvisorGrant(
   config: GrantsConfig,
 ): Promise<void> {
   try {
-    if (isForcedAsk(event) || isOneUse(event)) return
+    if (isForcedAsk(event) || isOneUse(event) || riskOf(event) !== undefined) return
     const session = await sessionInfoFor(ctx, event.sessionID)
     const paths = withSession(defaultGrantPaths(session.directory), session.directory)
     const grants = grantsFromOnce(event.action, event.resources, paths, {

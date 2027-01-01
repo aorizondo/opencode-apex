@@ -1,5 +1,7 @@
 /** `/advisor-stats` and the two forms of the permission advisor (core/advisor-stats.ts, core/advisor-forms.ts). */
 export const EN = {
+  notRecognised:
+    "[apex · advisor] apex cannot tell which messages you typed, because its part in the OpenCode window is not running. Until it is, apex will ask you more often before commands that delete, publish or send something. In OpenCode Desktop or Web, reload the window and press Enable when it asks about apex. In the terminal or on the phone this is normal: there, apex always asks. You will see this once per version.",
   head: "[apex · advisor] last {total} evaluations (max {max} in the log)",
   decisions: "decisions: {n} (allow {allow} · deny {deny}) · from cache: {cached}",
   latency: " · average latency: {ms} ms",
@@ -57,6 +59,8 @@ export const EN = {
 }
 
 export const ES: Record<keyof typeof EN, string> = {
+  notRecognised:
+    "[apex · advisor] apex no puede saber qué mensajes has escrito tú, porque su parte en la ventana de OpenCode no está funcionando. Mientras tanto te preguntará más veces antes de órdenes que borran, publican o envían algo. En OpenCode Desktop o Web, recarga la ventana y pulsa Enable cuando te pregunte por apex. En la terminal o en el móvil es normal: ahí apex siempre pregunta. Verás este aviso una vez por versión.",
   head: "[apex · asesor] últimas {total} evaluaciones (el registro guarda {max} como máximo)",
   decisions: "decisiones: {n} (permitidas {allow} · denegadas {deny}) · de la caché: {cached}",
   latency: " · tiempo medio: {ms} ms",

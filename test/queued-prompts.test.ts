@@ -44,8 +44,8 @@ console.log("\n## a queued prompt is visible to the advisor before the step boun
 {
   QUEUED.noteQueuedPrompt(prompt("ses_root", "msg_q1", "cambia el plan a dos pasos"))
   const out = await block([{ id: "msg_old", type: "user", text: "hola" }], "ses_root")
-  check("the queued prompt is the newest line, marked (queued)", out.endsWith("[2] cambia el plan a dos pasos (queued)"), out)
-  check("the context line stays first", out.includes("[1] hola") && !out.includes("[1] hola (queued)"), out)
+  check("the queued prompt is the newest line, marked (queued)", out.endsWith("[2] [unmarked] cambia el plan a dos pasos (queued)"), out)
+  check("the context line stays first", out.includes("[1] [unmarked] hola\n") && !out.includes("hola (queued)"), out)
   QUEUED.resetQueuedPrompts(4)
 }
 
