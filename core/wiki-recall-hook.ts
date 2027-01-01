@@ -125,6 +125,10 @@ interface Cell {
   embedCapLogged: boolean
   embedRefreshing: boolean
   embedLogged: boolean
+  /** Apart from `embedLogged`: a failed query must not use up the line that says why the update failed. */
+  embedUpdateLogged: boolean
+  /** The "indexing" line was written and no update has worked since. */
+  embedIndexingLogged?: boolean
   /** A daemon warm-up is in flight (`warmEmbeddings`). */
   embedWarming: boolean
   embedWarmLogged: boolean
@@ -145,11 +149,12 @@ export const RECALL_HOOK_TIMEOUT_MS = 1500
 
 function cell(): Cell {
   const bag = globalThis as Record<symbol, Cell | undefined>
-  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false, embedRefreshing: false, embedLogged: false, embedCapLogged: false, embedWarming: false, embedWarmLogged: false }
+  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false, embedRefreshing: false, embedLogged: false, embedUpdateLogged: false, embedCapLogged: false, embedWarming: false, embedWarmLogged: false }
   // A cell made by an older plugin instance (hot reload) may lack newer fields.
   bag[CELL]!.unwatched ??= new Map()
   bag[CELL]!.embedRefreshing ??= false
   bag[CELL]!.embedLogged ??= false
+  bag[CELL]!.embedUpdateLogged ??= false
   bag[CELL]!.embedCapLogged ??= false
   bag[CELL]!.embedWarming ??= false
   bag[CELL]!.embedWarmLogged ??= false
@@ -227,6 +232,8 @@ export function resetRecallForTest(): void {
   c.embedCapLogged = false
   c.embedRefreshing = false
   c.embedLogged = false
+  c.embedUpdateLogged = false
+  c.embedIndexingLogged = undefined
   c.embedWarming = false
   c.embedWarmLogged = false
   c.embedWarmFailedAt = undefined
@@ -280,8 +287,8 @@ function updateFailed(embeddings: RecallEmbeddings, error: unknown, now: () => n
     if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: index not ready yet, asked again in ${EMBED_WARM_RETRY_MS / 60_000} minutes`)
     return
   }
-  if (c.embedLogged) return
-  c.embedLogged = true
+  if (c.embedUpdateLogged) return
+  c.embedUpdateLogged = true
   pluginLog("warn", `[apex.recall] embedding index update failed, lexical recall only: ${String((error as Error)?.message ?? error)}`)
 }
 
@@ -303,6 +310,7 @@ export function refreshEmbedIndex(
     c.embedSkipped = undefined
     c.embedFailedAt = undefined
     c.embedUnfinished = false
+    c.embedIndexingLogged = false
   }
   c.embedModel = embeddings.model
   if (c.embedRefreshing || c.embedMtime === index.mtime || waiting(c.embedFailedAt, now)) return
@@ -360,12 +368,16 @@ export function refreshEmbedIndex(
   }
   c.embedSkipped = undefined
   c.embedRefreshing = true
-  if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: indexing ${entries.length} entries (a first run installs the runtime and downloads the model, which takes minutes; progress: daemon embed status, runtime.models[].bytes of totalBytes)`)
+  if (embeddings.consent && !c.embedIndexingLogged) {
+    c.embedIndexingLogged = true
+    pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: indexing ${entries.length} entries (a first run installs the runtime and downloads the model, which takes minutes; progress: daemon embed status, runtime.models[].bytes of totalBytes)`)
+  }
   embeddings.client
     .call("update", body, EMBED_UPDATE_TIMEOUT_MS, { spawn: true })
     .then((reply) => {
       c.embedMtime = index.mtime
       c.embedUnfinished = false
+      c.embedIndexingLogged = false
       if (typeof reply.dim === "number") c.embedDim = reply.dim
       if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: index ready`)
     })

@@ -39,6 +39,7 @@ import {
   installRuntime,
   installed,
   pruneRuntime,
+  removeRuntime,
   runtimeDirectory,
   runtimeStatus,
   singleFlight,
@@ -725,13 +726,15 @@ const exitNpm = (code: number) => (child: EventEmitter) => void child.emit("exit
 
 console.log("slow and failed downloads: a limit on silence, not on the total")
 {
-  // One file of 40 bytes: a byte every 50 s takes longer than the 30 minutes a file had in all.
-  const text = "x".repeat(40)
+  // 2 KB/s: 100 KiB every 50 s. The file takes longer than the 30 minutes it once had in all.
+  const CHUNK = 100 * 1024
+  const SLOW_CHUNKS = 40
+  const text = "x".repeat(SLOW_CHUNKS * CHUNK)
   const slowSpec = { ...testSpec, id: "test-slow", files: ["weights.bin"], sums: { "weights.bin": { size: text.length, sha256: createHash("sha256").update(text).digest("hex") } } }
   const models = MODELS as Record<string, (typeof MODELS)[string]>
   models[slowSpec.id] = slowSpec
   // A clock moved by hand, so no limit depends on the speed of the machine.
-  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout, signal: AbortSignal.timeout }
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout, signal: AbortSignal.timeout, now: performance.now }
   const timers = new Map<number, { at: number; run: () => void }>()
   let time = 0
   let ids = 0
@@ -741,6 +744,7 @@ console.log("slow and failed downloads: a limit on silence, not on the total")
   }
   globalThis.setTimeout = ((run: () => void, ms = 0) => (timers.set(++ids, { at: time + ms, run }), ids)) as unknown as typeof setTimeout
   globalThis.clearTimeout = ((id: number) => void timers.delete(id)) as unknown as typeof clearTimeout
+  performance.now = () => time
   AbortSignal.timeout = (ms) => {
     const controller = new AbortController()
     globalThis.setTimeout(() => controller.abort(), ms)
@@ -748,19 +752,19 @@ console.log("slow and failed downloads: a limit on silence, not on the total")
   }
   let signal: AbortSignal | undefined
   /** A hub whose answer is `make`; like the real fetch, an abort fails what is pending. */
-  const rig = (make: (aborted: Promise<never>) => Promise<Response>) => {
+  const rig = (make: (aborted: Promise<never>) => Promise<Response>, io: Partial<RuntimeIO> = {}) => {
     const fetchIt = (async (_input: unknown, init: RequestInit) => {
       signal = init.signal!
       const aborted = new Promise<never>((_, reject) => signal!.addEventListener("abort", () => reject(new Error("aborted"))))
       aborted.catch(() => undefined)
       return make(aborted)
     }) as unknown as typeof fetch
-    const r = firstRun(goodNpm, { fetch: fetchIt })
+    const r = firstRun(goodNpm, { fetch: fetchIt, ...io })
     const target = modelFile(r.root, slowSpec, "weights.bin")
     return { ...r, go: () => r.ask("update", { model: slowSpec.id, entries: corpus }), clean: () => !existsSync(target) && tempFiles(join(target, "..")).length === 0, target }
   }
-  /** A body that gives one byte per read, each after 50 s, and hangs after `bytes` of them. */
-  const drip = (bytes: number, aborted: Promise<never>, hung = () => {}) => {
+  /** A body that gives a chunk per read, each after `everyMs`, and hangs after `chunks` of them unless they are the whole. */
+  const drip = (chunks: number, aborted: Promise<never>, hung = () => {}, chunk = CHUNK, everyMs = 50_000) => {
     let sent = 0
     return new Response(
       new ReadableStream<Uint8Array>(
@@ -768,11 +772,11 @@ console.log("slow and failed downloads: a limit on silence, not on the total")
           async pull(controller) {
             await null
             if (signal!.aborted) return aborted
-            if (sent === text.length) return controller.close()
-            if (sent === bytes) return hung(), aborted
-            advance(50_000)
+            if (sent === SLOW_CHUNKS) return controller.close()
+            if (sent === chunks) return hung(), aborted
+            advance(everyMs)
             sent++
-            controller.enqueue(new Uint8Array([120]))
+            controller.enqueue(new Uint8Array(chunk).fill(120))
           },
         },
         { highWaterMark: 0 },
@@ -782,11 +786,26 @@ console.log("slow and failed downloads: a limit on silence, not on the total")
   const roots: string[] = []
   const SILENT = "local model not downloaded: no answer from the server, or the download stalled or was cut"
 
-  const slow = rig(async (aborted) => drip(text.length, aborted))
+  const slow = rig(async (aborted) => drip(SLOW_CHUNKS, aborted))
   const done = await slow.go()
-  check("slow: a download that keeps moving for more than 30 minutes completes", done.indexed === 3 && time > 30 * 60_000 && readFileSync(slow.target, "utf8") === text, JSON.stringify({ done, time }))
+  check("slow: 2 KB/s for more than 30 minutes completes", done.indexed === 3 && time > 30 * 60_000 && readFileSync(slow.target, "utf8") === text, JSON.stringify({ done, time }))
   check("slow: no timer and no .part file is left", timers.size === 0 && tempFiles(join(slow.target, "..")).length === 0, `${timers.size} timers`)
   roots.push(slow.root)
+
+  // A byte every 59 s never stalls: only the floor of 256 KiB in 5 minutes ends it.
+  const startedAt = time
+  const trickle = rig(async (aborted) => drip(SLOW_CHUNKS, aborted, () => {}, 1, 59_000))
+  const trickled = await trickle.go()
+  check("trickle: a byte every 59 s is cut after the first 5 minutes", trickled.code === "download-failed" && trickled.error === SILENT && time - startedAt === 6 * 59_000, JSON.stringify({ trickled, ms: time - startedAt }))
+  check("trickle: no timer and no file is left, and the connection is closed", timers.size === 0 && trickle.clean() && signal!.aborted)
+  roots.push(trickle.root)
+  // The floor is per window: six chunks arrive in each 5 minutes here.
+  for (const [floorBytes, passes] of [[6 * CHUNK, true], [6 * CHUNK + 1, false]] as const) {
+    const edge = rig(async (aborted) => drip(SLOW_CHUNKS, aborted), { floorBytes, floorWindowMs: 300_000 })
+    const reply = await edge.go()
+    check(`trickle: a floor of ${floorBytes} bytes ${passes ? "met exactly passes" : "missed by one byte is cut"}`, passes ? reply.indexed === 3 : reply.error === SILENT, JSON.stringify(reply))
+    roots.push(edge.root)
+  }
 
   const silent: [string, (aborted: Promise<never>, hung: () => void) => Promise<Response>][] = [
     ["a body that stops", async (aborted, hung) => drip(5, aborted, hung)],
@@ -812,8 +831,8 @@ console.log("slow and failed downloads: a limit on silence, not on the total")
 
   const reasons: [string, () => Promise<Response>, string][] = [
     ["refused", async () => new Response("busy", { status: 503 }), "local model not downloaded: refused by the server (HTTP 503)"],
-    ["wrong content", async () => new Response("y".repeat(40)), "local model not downloaded: its size or sha256 differ from the pinned build"],
-    ["too large", async () => new Response("x".repeat(41)), "local model not downloaded: its size or sha256 differ from the pinned build"],
+    ["wrong content", async () => new Response("y".repeat(text.length)), "local model not downloaded: its size or sha256 differ from the pinned build"],
+    ["too large", async () => new Response(text + "x"), "local model not downloaded: its size or sha256 differ from the pinned build"],
     ["connection lost", async () => Promise.reject(new Error("connect ECONNREFUSED https://secret.example/x")), SILENT],
   ]
   for (const [name, make, error] of reasons) {
@@ -825,6 +844,7 @@ console.log("slow and failed downloads: a limit on silence, not on the total")
   globalThis.setTimeout = real.set
   globalThis.clearTimeout = real.clear
   AbortSignal.timeout = real.signal
+  performance.now = real.now
   delete models[slowSpec.id]
   for (const dir of roots) rmSync(dir, { recursive: true, force: true })
 }
@@ -857,7 +877,18 @@ console.log("interrupted install: not installed until npm finished")
   })
   const reply = await removed.update()
   check("removed during the install: it does not count as installed", reply.code === "install-failed" && !installed(removed.root) && !existsSync(runtimeDirectory(removed.root)), JSON.stringify(reply))
-  for (const r of [cut, old, removed]) rmSync(r.root, { recursive: true, force: true })
+  // The removal counts too when it failed half-way against npm's writes and left the marker and part of the tree.
+  const half = firstRun((child, root) => {
+    removeRuntime(root)
+    writeFakeRuntime(root)
+    writeFileSync(join(runtimeDirectory(root), ".installing"), "")
+    child.emit("exit", 0, null)
+  })
+  const halfReply = await half.update()
+  check("removed during the install: nor when the marker is still there", halfReply.code === "install-failed" && !installed(half.root) && !existsSync(runtimeDirectory(half.root)), JSON.stringify(halfReply))
+  half.act.npm = goodNpm
+  check("removed during the install: the next update installs", (await half.update()).indexed === 3 && installed(half.root))
+  for (const r of [cut, old, removed, half]) rmSync(r.root, { recursive: true, force: true })
 }
 
 console.log("updates: one at a time per index")

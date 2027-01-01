@@ -37,9 +37,13 @@ export const RUNTIME_PACKAGE = "@huggingface/transformers"
 export const RUNTIME_VERSION = "3.8.1"
 /** The lockfile shipped with the package: `npm ci` installs exactly these packages, with their integrity hashes. */
 export const RUNTIME_LOCK = fileURLToPath(new URL("./runtime-lock.json", import.meta.url))
-const INSTALL_TIMEOUT_MS = 15 * 60_000
+/** For about 60 MiB of packages on a slow link. npm has its own network timeouts for a dead one. */
+const INSTALL_TIMEOUT_MS = 60 * 60_000
 /** A model download is given up when nothing arrives for this long. No total limit: a slow link may need an hour for the largest file. */
 const STALL_TIMEOUT_MS = 60_000
+/** Nor is a trickle a download: less than this in a window gives it up (about 0.9 KB/s). */
+const FLOOR_BYTES = 256 * 1024
+const FLOOR_WINDOW_MS = 5 * 60_000
 /** One worker call: a query or one clip. The first call also loads the pipeline (WASM). */
 const CALL_TIMEOUT_MS = 120_000
 const HUB = "https://huggingface.co"
@@ -76,6 +80,7 @@ export class ModelDownloadFailed extends Error {
     this.name = "ModelDownloadFailed"
   }
 }
+const SILENT_SERVER = "no answer from the server, or the download stalled or was cut"
 const WRONG_BUILD = "its size or sha256 differ from the pinned build"
 
 /** Injection points, for tests: process spawn, fetch, timers, the model check and the worker. Production passes none. */
@@ -86,6 +91,8 @@ export interface RuntimeIO {
   readonly env?: NodeJS.ProcessEnv
   readonly installTimeoutMs?: number
   readonly stallTimeoutMs?: number
+  readonly floorBytes?: number
+  readonly floorWindowMs?: number
   readonly callTimeoutMs?: number
   /** Replaces `ensureModel` inside `createEmbedder`. */
   readonly ensure?: (id: string, allowed: boolean, base: string) => Promise<unknown>
@@ -404,9 +411,10 @@ export async function installRuntime(allowed: boolean, base: string = stateDirec
     writeFileSync(marker, "")
     writeRuntimeManifest(base)
     copyFileSync(RUNTIME_LOCK, join(dir, "package-lock.json"))
+    const removedBefore = removals.get(base)
     const failure = await runNpm(dir, io)
-    // `remove` ran meanwhile and took the marker: what npm wrote after it is not a whole install, and nobody wants it.
-    if (!existsSync(marker)) {
+    // `remove` ran meanwhile, or the marker was deleted by hand: what npm wrote is not a whole install, and nobody wants it.
+    if (removals.get(base) !== removedBefore || !existsSync(marker)) {
       removeRuntime(base)
       throw new RuntimeInstallFailed("it was removed during the install")
     }
@@ -469,24 +477,36 @@ async function orStalled<T>(wait: Promise<T>, limitMs: number): Promise<T> {
   try {
     return await Promise.race([wait, stalled])
   } catch {
-    throw new ModelDownloadFailed("no answer from the server, or the download stalled or was cut")
+    throw new ModelDownloadFailed(SILENT_SERVER)
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** Streams the body to `path`, refusing a body larger than the pinned size. Each read has the stall limit, the whole has none. */
-async function download(body: ReadableStream<Uint8Array>, path: string, size: number, limitMs: number): Promise<number> {
+/**
+ * Streams the body to `path`, refusing a body larger than the pinned size. Returns the bytes written. Each read has the
+ * stall limit and each window its floor; the whole has no limit.
+ */
+async function download(body: ReadableStream<Uint8Array>, path: string, size: number, limitMs: number, io: RuntimeIO): Promise<number> {
+  const floor = io.floorBytes ?? FLOOR_BYTES
+  const windowMs = io.floorWindowMs ?? FLOOR_WINDOW_MS
   const reader = body.getReader()
   const out = await open(path, "w")
   try {
     let bytes = 0
+    let windowStart = performance.now()
+    let windowBytes = 0
     for (;;) {
       const { done, value } = await orStalled(reader.read(), limitMs)
       if (done) return bytes
       bytes += value.length
       if (bytes > size) throw new ModelDownloadFailed(WRONG_BUILD)
       await out.appendFile(value)
+      windowBytes += value.length
+      if (performance.now() - windowStart < windowMs) continue
+      if (windowBytes < floor) throw new ModelDownloadFailed(SILENT_SERVER)
+      windowStart = performance.now()
+      windowBytes = 0
     }
   } finally {
     await out.close()
@@ -512,7 +532,7 @@ async function fetchFile(spec: ModelSpec, file: string, base: string, io: Runtim
       const doFetch = io.fetch ?? fetch
       const res = await orStalled(doFetch(`${HUB}/${spec.repo}/resolve/main/${file}`, { signal: request.signal }), limitMs)
       if (!res.ok || !res.body) throw new ModelDownloadFailed(`refused by the server (HTTP ${res.status})`)
-      const bytes = await download(res.body, tmp, want.size, limitMs)
+      const bytes = await download(res.body, tmp, want.size, limitMs, io)
       if (bytes !== want.size || (await sha256File(tmp)) !== want.sha256) throw new ModelDownloadFailed(WRONG_BUILD)
       renameSync(tmp, target)
       return bytes
@@ -534,8 +554,13 @@ export async function ensureModel(id: string, allowed: boolean, base: string = s
   return fetched
 }
 
+/** Removals per state directory: an install compares them to know that one ran meanwhile. */
+const removals = new Map<string, number>()
+
 /** Removes the runtime and every model: the person's opt-out. */
 export function removeRuntime(base: string = stateDirectory()): void {
+  // Before the deletion, which can fail half-way against an npm that is writing.
+  removals.set(base, (removals.get(base) ?? 0) + 1)
   forgetRuntimeSizes(base)
   rmSync(runtimeDirectory(base), { recursive: true, force: true })
 }

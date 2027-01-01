@@ -288,15 +288,15 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
     w.stop()
     w.log.length = 0
   }
-  /** Runs `body` and returns the warnings it logged. */
-  const warningsOf = async (body: () => Promise<void>): Promise<string[]> => {
+  /** Runs `body` and returns the warnings it logged (or the info lines, with `log`). */
+  const warningsOf = async (body: () => Promise<void>, channel: "warn" | "log" = "warn"): Promise<string[]> => {
     const lines: string[] = []
-    const realWarn = console.warn
-    console.warn = (...args: unknown[]) => void lines.push(args.map(String).join(" "))
+    const realLog = console[channel]
+    console[channel] = (...args: unknown[]) => void lines.push(args.map(String).join(" "))
     try {
       await body()
     } finally {
-      console.warn = realWarn
+      console[channel] = realLog
     }
     return lines
   }
@@ -525,7 +525,7 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
     await prompt()
     await prompt()
   })
-  check("log: the install failure after it is logged once, with its reason", failLines.length === 1 && failLines[0]!.includes("npm was not found"), failLines)
+  check("log: the install failure after it is logged once, with its reason", failLines.filter((line) => line.includes("index update failed")).length === 1 && failLines[0]!.includes("npm was not found"), failLines)
 
   const undownloaded = world({ updateError: new EMBED.EmbedClientError("local model not downloaded: refused by the server (HTTP 503)", "download-failed") })
   use(undownloaded)
@@ -535,6 +535,19 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
     await prompt()
   })
   check("update: a failed download waits 5 minutes too, and is logged once with its reason", updates(undownloaded).length === 1 && downloadLines.length === 1 && downloadLines[0]!.includes("HTTP 503"), downloadLines)
+
+  // A query that failed first does not use up the line that says why the update failed.
+  const both = world()
+  use(both)
+  await prompt()
+  both.options.queryError = "failed"
+  both.options.updateError = new EMBED.EmbedClientError("local model runtime not installed: npm timed out", "install-failed")
+  const bothLines = await warningsOf(async () => {
+    await prompt()
+    touchWiki()
+    await prompt()
+  })
+  check("log: the update's reason is logged also after a failed query", bothLines.length === 2 && bothLines[0]!.includes("semantic query failed") && bothLines[1]!.includes("npm timed out"), bothLines)
 
   // The consent check: a failed `status` waits; no session to ask in does not.
   const fresh = { model: "fresh-model", consent: { directory: join(TMP, "consent-fresh") } }
@@ -560,6 +573,20 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
   await prompt()
   check("consent: the next prompt asks at once, and its yes sends the update", asked === 1 && updates(checking).length === 1, { asked, log: checking.log })
   CONSENT.setEmbedApproval(undefined)
+
+  // "indexing N entries…" is written once per run of failures (this model already has its yes).
+  const retrying = world({ updateError: fixture("timeout") })
+  use(retrying, fresh)
+  const indexing = async (body: () => Promise<unknown>) => (await warningsOf(async () => void (await body()), "log")).filter((line) => line.includes(": indexing ")).length
+  const retry = () => ((clock += HOOK.EMBED_WARM_RETRY_MS), prompt())
+  const counts = [await indexing(prompt), await indexing(retry)]
+  retrying.options.updateError = fixture("failed")
+  counts.push(await indexing(retry))
+  retrying.options.updateError = undefined
+  counts.push(await indexing(retry))
+  touchWiki()
+  counts.push(await indexing(prompt))
+  check("log: the indexing line is not repeated on a retry, and is back after a success", counts.join() === "1,0,0,0,1" && updates(retrying).length === 5, counts)
   HOOK.resetRecallForTest()
   HOOK.configureRecall(runtime("hybrid"))
 }
