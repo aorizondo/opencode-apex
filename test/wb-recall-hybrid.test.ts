@@ -1,11 +1,11 @@
 /**
  * W14 recall, shadow and hybrid (WORKBENCH D9): the hook's semantic query with its 300 ms budget and lexical
- * fallback, the background warm-up of a daemon that is not running, the ledger's shadow fields, hybrid order only after a stored pass, the debounced index refresh (superseded
+ * fallback, the background warm-up of a daemon that is not running, the wait after a failed index update or consent check, the ledger's shadow fields, hybrid order only after a stored pass, the debounced index refresh (superseded
  * entries never indexed), and the eval join with the < 50 labels rule. Fakes only: no daemon, no runtime, no network.
  * Run: sh /tmp/opencode/build/t.sh test/wb-recall-hybrid.test.ts
  */
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
@@ -19,6 +19,7 @@ const HOOK = await import(`${APEX}/core/wiki-recall-hook.ts`)
 const R = await import(`${APEX}/core/wiki-recall.ts`)
 const LEDGER = await import(`${APEX}/core/recall-ledger.ts`)
 const EMBED = await import(`${APEX}/core/embed-client.ts`)
+const CONSENT = await import(`${APEX}/core/embed-consent.ts`)
 const LABELS = await import(`${APEX}/core/memory-effect.ts`)
 const RPC = await import(`${APEX}/core/wb-memory-rpc.ts`)
 const HYB = await import(`${APEX}/core/recall-hybrid.ts`)
@@ -233,7 +234,7 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
   const INSTALLED = { runtime: { installed: true, models: [{ id: MODEL, complete: true, bytes: 10, totalBytes: 10 }] } }
   const fixture = (code: string) => new EMBED.EmbedClientError("fixture", code)
   /** A daemon that is down until a call with `spawn: true` starts it; `gate` holds that start until released. */
-  const world = (options: { startFails?: boolean; queryError?: string; loading?: Promise<void> } = {}) => {
+  const world = (options: { startFails?: boolean; queryError?: string; updateError?: Error; loading?: Promise<void>; status?: Record<string, unknown> } = {}) => {
     const log: { route: string; body: Record<string, unknown>; spawn?: boolean; timeoutMs: number }[] = []
     let up = false
     let release = () => {}
@@ -247,10 +248,11 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
           if (options.startFails) throw fixture("daemon-unavailable")
           up = true
         }
+        if (route === "update" && options.updateError) throw options.updateError
         if (route === "update") return { embedded: 0, dim: DIM }
         if (route === "query" && timeoutMs > 300 && options.loading) await options.loading
         else if (route === "query" && options.queryError) throw fixture(options.queryError)
-        return route === "status" ? INSTALLED : { ids: [KEY_B, KEY_A] }
+        return route === "status" ? (options.status ?? INSTALLED) : { ids: [KEY_B, KEY_A] }
       },
     }
     const embeddings = { ...runtime("shadow").embeddings, client: fake }
@@ -286,15 +288,15 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
     w.stop()
     w.log.length = 0
   }
-  /** Runs `body` and returns the warnings it logged. */
-  const warningsOf = async (body: () => Promise<void>): Promise<string[]> => {
+  /** Runs `body` and returns the warnings it logged (or the info lines, with `log`). */
+  const warningsOf = async (body: () => Promise<void>, channel: "warn" | "log" = "warn"): Promise<string[]> => {
     const lines: string[] = []
-    const realWarn = console.warn
-    console.warn = (...args: unknown[]) => void lines.push(args.map(String).join(" "))
+    const realLog = console[channel]
+    console[channel] = (...args: unknown[]) => void lines.push(args.map(String).join(" "))
     try {
       await body()
     } finally {
-      console.warn = realWarn
+      console[channel] = realLog
     }
     return lines
   }
@@ -443,6 +445,150 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
   })
   process.off("unhandledRejection", onRejection)
   check("warm-up failed: logged once, no unhandled rejection", lines.filter((line) => line.includes("warm-up failed")).length === 1 && rejections.length === 0, { lines, rejections })
+
+  // --- After a failure the index update waits too (#69) ---
+  let mtime = Date.now() / 1000
+  /** A wiki change: the index has another mtime, the entries stay. */
+  const touchWiki = () => {
+    mtime += 10
+    utimesSync(join(WIKI, "log", "2026-12.md"), mtime, mtime)
+  }
+  const prompt = async () => {
+    const d = await deliver(QUERY)
+    await sleep(10)
+    return d
+  }
+  const updates = (w: World) => w.log.filter((c) => c.route === "update")
+
+  const never = world({ startFails: true })
+  use(never)
+  const neverLines = await warningsOf(async () => {
+    await prompt()
+    await prompt()
+    touchWiki()
+    await prompt()
+    clock += HOOK.EMBED_WARM_RETRY_MS - 1
+    await prompt()
+    check("update: a daemon that never starts is tried once in 5 minutes, also when the wiki changes", never.starts().length === 1 && updates(never).length === 1, never.log)
+    clock += 1
+    await prompt()
+    check("update: tried again after 5 minutes", never.starts().length === 2 && updates(never).length === 2, never.log)
+  })
+  check("update: the failures are logged once, in one line", neverLines.length === 1 && neverLines[0]!.includes("index update failed") && !neverLines[0]!.includes("\n"), neverLines)
+  never.options.startFails = false
+  clock += HOOK.EMBED_WARM_RETRY_MS
+  await prompt()
+  await prompt()
+  check("update: once it works, the wiki counts as indexed", updates(never).length === 3, never.log)
+  touchWiki()
+  await prompt()
+  check("update: after a success a wiki change is sent at once", updates(never).length === 4, never.log)
+
+  // The other way round: a warm-up that could not start the daemon holds the index update.
+  const warmFirst = world({ startFails: true })
+  await idleExit(warmFirst)
+  warmFirst.release()
+  await warningsOf(async () => {
+    await prompt()
+    touchWiki()
+    await prompt()
+  })
+  check("update: waits after a warm-up that could not start the daemon", warmFirst.starts().length === 1 && updates(warmFirst).length === 0, warmFirst.log)
+  // A warm-up that did start it, and only found no model, does not: the update is what installs the model.
+  const noModel = world()
+  await idleExit(noModel)
+  noModel.release()
+  noModel.options.loading = Promise.reject(fixture("not-installed"))
+  noModel.options.loading.catch(() => undefined)
+  await warningsOf(async () => {
+    await prompt()
+    touchWiki()
+    await prompt()
+  })
+  check("update: does not wait after a warm-up that only found no model", noModel.loads().length === 1 && updates(noModel).length === 1, noModel.log)
+
+  // A first run: the client gives up while the daemon still installs, then the install fails.
+  const slow = world({ updateError: fixture("timeout"), queryError: "not-installed" })
+  use(slow)
+  const slowLines = await warningsOf(async () => {
+    await prompt()
+    await prompt()
+    slow.options.queryError = "timeout"
+    touchWiki()
+    await prompt()
+  })
+  check("update: a timeout waits 5 minutes too", updates(slow).length === 1, slow.log)
+  check("log: a timed-out update, and queries meanwhile, log no failure", slowLines.length === 0, slowLines)
+  slow.options.updateError = new EMBED.EmbedClientError("local model runtime not installed: npm was not found on the daemon's PATH", "install-failed")
+  clock += HOOK.EMBED_WARM_RETRY_MS
+  const failLines = await warningsOf(async () => {
+    await prompt()
+    await prompt()
+  })
+  check("log: the install failure after it is logged once, with its reason", failLines.filter((line) => line.includes("index update failed")).length === 1 && failLines[0]!.includes("npm was not found"), failLines)
+
+  const undownloaded = world({ updateError: new EMBED.EmbedClientError("local model not downloaded: refused by the server (HTTP 503)", "download-failed") })
+  use(undownloaded)
+  const downloadLines = await warningsOf(async () => {
+    await prompt()
+    touchWiki()
+    await prompt()
+  })
+  check("update: a failed download waits 5 minutes too, and is logged once with its reason", updates(undownloaded).length === 1 && downloadLines.length === 1 && downloadLines[0]!.includes("HTTP 503"), downloadLines)
+
+  // A query that failed first does not use up the line that says why the update failed.
+  const both = world()
+  use(both)
+  await prompt()
+  both.options.queryError = "failed"
+  both.options.updateError = new EMBED.EmbedClientError("local model runtime not installed: npm timed out", "install-failed")
+  const bothLines = await warningsOf(async () => {
+    await prompt()
+    touchWiki()
+    await prompt()
+  })
+  check("log: the update's reason is logged also after a failed query", bothLines.length === 2 && bothLines[0]!.includes("semantic query failed") && bothLines[1]!.includes("npm timed out"), bothLines)
+
+  // The consent check: a failed `status` waits; no session to ask in does not.
+  const fresh = { model: "fresh-model", consent: { directory: join(TMP, "consent-fresh") } }
+  const NEEDED = { runtime: { installed: false, models: [{ id: fresh.model, complete: false, bytes: 0, totalBytes: 10 }] } }
+  const checking = world({ startFails: true, status: NEEDED })
+  use(checking, fresh)
+  const checkLines = await warningsOf(async () => {
+    await prompt()
+    touchWiki()
+    await prompt()
+    clock += HOOK.EMBED_WARM_RETRY_MS - 1
+    await prompt()
+    check("consent: a failed check is tried once in 5 minutes", checking.starts().length === 1 && checking.starts()[0]!.route === "status", checking.log)
+  })
+  check("consent: a failed check is logged once", checkLines.length === 1 && checkLines[0]!.includes("model check failed"), checkLines)
+  checking.options.startFails = false
+  clock += 1
+  let asked = 0
+  CONSENT.setEmbedApproval({ askApproval: async () => (asked++, { status: "answered", option: "yes" }) })
+  HOOK.refreshEmbedIndex({ ...checking.embeddings, ...fresh }, R.loadRecallIndex(WIKI), undefined, () => clock)
+  await sleep(10)
+  check("consent: with no session nothing is asked or sent", asked === 0 && checking.starts().length === 2 && updates(checking).length === 0, checking.log)
+  await prompt()
+  check("consent: the next prompt asks at once, and its yes sends the update", asked === 1 && updates(checking).length === 1, { asked, log: checking.log })
+  CONSENT.setEmbedApproval(undefined)
+
+  // "indexing N entries…" is written once per run of failures (this model already has its yes).
+  const retrying = world({ updateError: fixture("timeout") })
+  use(retrying, fresh)
+  const indexing = async (body: () => Promise<unknown>) => (await warningsOf(async () => void (await body()), "log")).filter((line) => line.includes(": indexing ")).length
+  const retry = () => ((clock += HOOK.EMBED_WARM_RETRY_MS), prompt())
+  const counts = [await indexing(prompt), await indexing(retry)]
+  retrying.options.updateError = fixture("failed")
+  counts.push(await indexing(retry))
+  retrying.options.updateError = undefined
+  counts.push(await indexing(retry))
+  touchWiki()
+  counts.push(await indexing(prompt))
+  check("log: the indexing line is not repeated on a retry, and is back after a success", counts.join() === "1,0,0,0,1" && updates(retrying).length === 5, counts)
+  HOOK.resetRecallForTest()
+  HOOK.configureRecall(runtime("hybrid"))
 }
 
 // ---------------------------------------------------------------------------
