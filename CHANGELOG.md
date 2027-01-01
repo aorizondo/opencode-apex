@@ -8,8 +8,8 @@ All notable changes to `opencode-apex`. Format based on
 ### Fixed
 
 - **Recall by meaning comes back after the daemon goes idle.** With `advisor.learn.recall.embeddings.mode` on, once the apex daemon had exited for idleness and the wiki had not changed, nothing started it again, so every prompt used keyword recall only. Now a recall query that finds no daemon starts it in the background and loads the model. That turn is not delayed and still uses keywords; a prompt a few seconds later ranks by meaning. If the daemon cannot start, it is not tried again for 5 minutes, and the daemon still exits when idle.
-- **A recall query never downloads a model.** With an index on disk, a query with a missing or damaged model file (removed by hand, or right size and wrong sha256) fetched it again without asking. Recall queries now send `noFetch`, and the daemon answers `not-installed`: nothing is deleted or downloaded, and recall uses keywords. Index updates fetch the model as before.
-- **The one log line of a failed semantic query is kept for a real failure.** A daemon that was not running used it up, so a later failure was never logged.
+- **A recall query never downloads a model.** With an index on disk, a query with a missing or damaged model file (removed by hand, or right size and wrong sha256) fetched it again without asking. Recall queries now send `noFetch`, and the daemon answers `not-installed`: nothing is deleted or downloaded, and recall uses keywords. Index updates fetch the model as before. An older daemon still running (apex waits for a call to end before it replaces one) keeps the old behaviour until then.
+- **The one log line of a failed semantic query is kept for a real failure.** A daemon that was not running, or still loading the model, used it up, so a later failure was never logged.
 
 ## [2.5.11] — 2027-01-01
 

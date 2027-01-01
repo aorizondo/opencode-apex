@@ -233,7 +233,7 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
   const INSTALLED = { runtime: { installed: true, models: [{ id: MODEL, complete: true, bytes: 10, totalBytes: 10 }] } }
   const fixture = (code: string) => new EMBED.EmbedClientError("fixture", code)
   /** A daemon that is down until a call with `spawn: true` starts it; `gate` holds that start until released. */
-  const world = (options: { startFails?: boolean; queryError?: string } = {}) => {
+  const world = (options: { startFails?: boolean; queryError?: string; loading?: Promise<void> } = {}) => {
     const log: { route: string; body: Record<string, unknown>; spawn?: boolean; timeoutMs: number }[] = []
     let up = false
     let release = () => {}
@@ -248,7 +248,8 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
           up = true
         }
         if (route === "update") return { embedded: 0, dim: DIM }
-        if (route === "query" && options.queryError) throw fixture(options.queryError)
+        if (route === "query" && timeoutMs > 300 && options.loading) await options.loading
+        else if (route === "query" && options.queryError) throw fixture(options.queryError)
         return route === "status" ? INSTALLED : { ids: [KEY_B, KEY_A] }
       },
     }
@@ -399,6 +400,26 @@ console.log("daemon not running: one background warm-up, this turn unchanged")
     await deliver(QUERY)
   })
   check("log: a real failure after it is still logged, once", realLines.filter((line) => line.includes("semantic query failed")).length === 1, realLines)
+
+  // The daemon is up but the warm-up is still loading the model: a prompt that times out meanwhile is normal too.
+  const loading = world()
+  await idleExit(loading)
+  let loaded = () => {}
+  loading.options.loading = new Promise<void>((resolve) => (loaded = resolve))
+  const loadingLines = await warningsOf(async () => {
+    await deliver(QUERY)
+    loading.release()
+    await sleep(10)
+    loading.options.queryError = "timeout"
+    await deliver(QUERY)
+  })
+  check("log: a timeout while the warm-up loads the model logs nothing", loading.loads().length === 1 && loadingLines.length === 0, loadingLines)
+  loaded()
+  await sleep(10)
+  const lateLines = await warningsOf(async () => {
+    await deliver(QUERY)
+  })
+  check("log: a timeout after the model is loaded is logged", lateLines.filter((line) => line.includes("semantic query failed")).length === 1, lateLines)
 
   const broken = world({ startFails: true })
   await idleExit(broken)

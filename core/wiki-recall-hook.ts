@@ -361,8 +361,10 @@ export async function semanticRanking(
     return { ids, ms: Math.round(performance.now() - started) }
   } catch (error) {
     const code = (error as { code?: unknown } | undefined)?.code
-    // No daemon is the normal state after an idle exit: it must not use up the one log line of a real failure.
-    if (code !== "daemon-not-running" && !cell().embedLogged) {
+    // No daemon is the normal state after an idle exit, and so is a timeout while the warm-up loads the model: neither may
+    // use up the one log line of a real failure.
+    const cold = code === "daemon-not-running" || (code === "timeout" && cell().embedWarming)
+    if (!cold && !cell().embedLogged) {
       cell().embedLogged = true
       pluginLog("warn", `[apex.recall] semantic query failed, lexical recall used: ${String((error as Error)?.message ?? error)}`)
     }
