@@ -31,15 +31,19 @@ Use a cheap model first and a fallback second, and let the advisor judge only ri
 A permission that would have asked you is now answered by the advisor. If no answer arrives in `timeoutMs`, you get the normal
 prompt. `/advisor-stats` shows what it decided.
 
+The advisor can also **defer**: it leaves the decision to you, and the prompt shows its reason. It is told to defer messages to other
+people, publishing and deploys that you did not ask for in the conversation. A defer is not cached and creates no grant. To answer a
+risk class always yourself, set it to `person`: [risk classes](SWARM.md#risk-classes).
+
 ## Options
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `advisor.model` | unset | `"providerID/modelID"`, `"tier:fast"` (also `orchestrator`, `specialist`, `deep`, `vision`) or a list tried in order. Unset: OpenCode's default model. |
-| `advisor.decisive` | `true` | `true`: the advisor's allow or deny replaces the effect, and a deny blocks the call. `false`: you still get the prompt, with `⚖ apex.advisor: <decision> — <reason>` added. |
+| `advisor.decisive` | `true` | `true`: the advisor's allow or deny replaces the effect, and a deny blocks the call; on a defer you get the prompt. `false`: you still get the prompt, with `⚖ apex.advisor: <decision> — <reason>` added. |
 | `advisor.evaluate` | `"ask-only"` | `all` also judges calls that were already allowed. Much slower: every tool call waits for a model. |
 | `advisor.timeoutMs` | `45000` (`10000` with `swarm.safeDefaults` off) | How long to wait for an answer before you get the normal prompt. |
-| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Tool names the advisor judges; `*` stands for any run of characters, so `browse_*` covers every browse tool. Others stay as OpenCode decided. Since 2.5.1 an entry with a `*` in it is a pattern, also one written before as a literal name. |
+| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Tool names the advisor judges; `*` stands for any run of characters, so `browse_*` covers every browse tool. Others stay as OpenCode decided, except the asks of a [risk class](SWARM.md#risk-classes): the advisor judges those whatever this list says. Since 2.5.1 an entry with a `*` in it is a pattern, also one written before as a literal name. |
 | `advisor.conversationContext` / `conversationMessages` | `true` / `5` (`4` with `swarm.safeDefaults` off) | Include your last chat messages. See [below](#permission-granted-in-plain-chat). |
 | `advisor.processContext` | `true` | Describe the processes a `kill` would hit (Linux). |
 | `advisor.failover.*` | 3 failures, 10 minutes | Circuit breaker. See [Model choice and failover](#model-choice-and-failover). |
@@ -54,8 +58,8 @@ prompt. `/advisor-stats` shows what it decided.
 All keys: [CONFIG.md](CONFIG.md#all-settings). To change the advisor's prompt see [AGENT-DEFAULTS.md](AGENT-DEFAULTS.md).
 
 Template placeholders: `{{requestID}}`, `{{action}}`, `{{resources}}`, `{{sessionID}}`, `{{agent}}`, `{{enforcement}}`,
-`{{processes}}`, `{{conversation}}`, `{{activity}}` and `{{metadata.<path>}}`. A template without `{{activity}}`,
-`{{conversation}}` or `{{processes}}` gets them appended. `promptTemplateFile` must be a relative path inside the project or your
+`{{processes}}`, `{{conversation}}`, `{{activity}}`, `{{risk}}` (the risk class and how to judge it) and `{{metadata.<path>}}`. A
+template without `{{activity}}`, `{{conversation}}`, `{{processes}}` or `{{risk}}` gets them appended. `promptTemplateFile` must be a relative path inside the project or your
 home folder; if the file does not exist it is created with the default template.
 
 ## Limits
@@ -77,7 +81,8 @@ home folder; if the file does not exist it is created with the default template.
   to it for 10 minutes), an `opencode_api` body appears only as a 500-character preview, and `artifact_publish` carries
   the title and target, not the content. Neither the cache nor the audit log keeps the metadata. The arguments do reach the advisor's session as part of
   the activity it reads. A [grant](GRANTS.md) made from an advisor `webfetch` allow carries the method: a GET or HEAD
-  allow covers only GET and HEAD to that origin, and any other method never becomes a grant, so it is asked each time.
+  allow covers only GET and HEAD to that origin, and any other method never becomes a grant, so it is asked each time. Grants
+  from the advisor last 24 hours.
 - **It does not read tool outputs or the model's reasoning.** It gets your messages, the agent's final texts and tool call
   summaries, redacted. Only your messages carry authority.
 - **A wrong allow is possible.** It is a model. Use the [guard](GUARD.md) for rules that must never bend.
@@ -112,9 +117,11 @@ your session (agent ↔ you)
 
 1. A tool call in any session of the tree reaches the hook.
 2. The advisor skips it when it comes from the advisor's own session, when the tool is not in `actions`, or when its effect is
-   not `ask` (with `evaluate: "all"` it also judges `allow`).
+   not `ask` (with `evaluate: "all"` it also judges `allow`, never a `deny`). It also skips a call in a
+   [risk class](SWARM.md#risk-classes) set to `person`.
 3. **Cache:** the same request (agent, action, resources, and for the requests listed in [Limits](#limits) its input)
-   decided in the last 10 minutes is answered from the cache. The cache is in plugin storage, so it survives reloads;
+   decided in the last 10 minutes is answered from the cache, except an allow in a class that publishes, deploys, uploads, reads
+   secrets or writes to people. The cache is in plugin storage, so it survives reloads;
    expired entries are dropped when it is read or written.
 4. Otherwise apex finds the root of the session tree (following parents up, at most 25 levels) and uses or creates the advisor
    session for that root.
@@ -208,7 +215,7 @@ session title or an id. It is on whenever `modules.grants` is.
 | `action` | The tool or permission name. A name with other characters is written as `(other)`. |
 | `kind` | `root`, `child` (a subagent), `helper` (apex's advisor, librarian or call sessions), `unknown` (could not be read within 3 s). |
 | `required` | OpenCode marked it as required by a managed policy. |
-| `reason` | Why apex left it at `ask`: `safe-default` (`swarm.safeDefaults` raised it), `filtered-action` (not in `advisor.actions`), `collision`, `breaker`, `muted`, `timeout` (no advisor decision: timeout or error), `not-decisive` (`advisor.decisive: false`), or `none`. |
+| `reason` | Why apex left it at `ask`: `safe-default` (a [risk class](SWARM.md#risk-classes) raised it), `person-class` (a class set to `person`), `deferred` (the advisor left it to you), `filtered-action` (not in `advisor.actions`), `collision`, `breaker`, `muted`, `timeout` (no advisor decision: timeout or error), `not-decisive` (`advisor.decisive: false`), or `none`. |
 | `end` | `once`, `always`, `reject`, or `gone`, which apex infers: the call or the turn ended and apex saw no reply. |
 | `ms` | From asked to the end. |
 | `replaces`, `goneMs` | Only on a correcting line: a reply arrived after apex had written `gone`. This line replaces that one (`goneMs` is its `ms`). |

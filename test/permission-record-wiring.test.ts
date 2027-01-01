@@ -1,6 +1,6 @@
 /**
  * The permission record's wiring: the grants subscription (core/grants.ts) with a fake OpenCode context, and the hooks that
- * note a reason (swarm.ts `applySafeDefaults`, advisor.ts). `fromUser: false` still creates no grant now that permission
+ * note a reason (core/risk-classes.ts `applyRiskClasses`, advisor.ts). `fromUser: false` still creates no grant now that permission
  * events are subscribed; only `asked` is claimed; noting never changes `effect`.
  * The advisor's evaluate hook needs its whole session stack to run, so its call sites are checked by their source shape.
  * Run: bun test/permission-record-wiring.test.ts   (fake contexts, no OpenCode)
@@ -14,7 +14,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const grants = await import(`${APEX}/core/grants.ts`)
 const rec = await import(`${APEX}/core/permission-record.ts`)
 const { defaultGrantsConfig } = await import(`${APEX}/core/config.ts`)
-const { applySafeDefaults } = await import(`${APEX}/swarm.ts`)
+const { applyRiskClasses } = await import(`${APEX}/core/risk-classes.ts`)
 
 let passed = 0
 let failed = 0
@@ -103,22 +103,22 @@ console.log("session kind lookups")
   check("and looked up again after it", state.gets === 2)
 }
 
-console.log("swarm: safe defaults note the reason, effect as the verdict says")
+console.log("risk classes note the reason, effect as the verdict says")
 {
   rec.resetRecord()
   const file = join(base, "swarm.jsonl")
   const options = { file, kindOf: async () => "root" as const, writer: rec.appendRecordLine }
-  const raising = { decide: () => ({ effect: "ask", rule: "ask mcp x_*", reason: "safe defaults: test" }), mcpOf: () => undefined } as any
+  const raising = { decide: () => ({ effect: "ask", id: "mcp-write", route: "advisor", rule: "ask mcp x_*" }), report: () => [], mcpOf: () => undefined } as any
   const event: any = { sessionID: "ses_sw", agent: "fixer", action: "beeper_send_message", resources: ["*"], source: { type: "tool", messageID: "m", id: "call_sw" }, effect: "allow" }
-  const before = applySafeDefaults(event, raising)
-  check("raised to ask, as before", before === "allow" && event.effect === "ask" && event.message === undefined)
+  const before = applyRiskClasses(event, raising)
+  check("raised to ask, and the prompt names the class", before === "allow" && event.effect === "ask" && event.message === "[apex · risk mcp-write] this tool changes something in another service", event)
   rec.recordPermissionEvent({ type: "permission.asked", created: 1, data: { id: "per_sw", sessionID: "ses_sw", action: "beeper_send_message", resources: ["*"], source: event.source } }, options)
   rec.recordPermissionEvent({ type: "permission.replied", created: 2, data: { requestID: "per_sw", reply: "reject" } }, options)
   await rec.recordWritten()
   check("the request carries safe-default", JSON.parse(readFileSync(file, "utf8").trim()).reason === "safe-default")
-  const quiet = { decide: () => null, mcpOf: () => undefined } as any
+  const quiet = { decide: () => null, report: () => [], mcpOf: () => undefined } as any
   const untouched: any = { sessionID: "ses_sw", agent: "fixer", action: "read", resources: ["a"], effect: "allow" }
-  check("no verdict: nothing noted, effect unchanged", applySafeDefaults(untouched, quiet) === null && untouched.effect === "allow" && rec.recordSizes().notes === 0)
+  check("no verdict: nothing noted, effect unchanged", applyRiskClasses(untouched, quiet) === null && untouched.effect === "allow" && rec.recordSizes().notes === 0)
 }
 
 console.log("advisor: each branch notes its reason and leaves effect alone")

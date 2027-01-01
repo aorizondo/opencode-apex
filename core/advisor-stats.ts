@@ -38,6 +38,8 @@ export interface StatsInput {
 export const BREAKER_SKIP_PREFIX = "breaker open"
 /** Prefix of audit entries written before the English text; still counted. */
 const LEGACY_BREAKER_SKIP_PREFIX = "cortacircuitos"
+/** How advisor.ts starts the audit reason of a request the advisor left to the person. */
+export const DEFERRED_PREFIX = "deferred"
 /** Sufijo con que se anota un veredicto servido desde la caché. */
 export const CACHED_SUFFIX = " (cached)"
 
@@ -49,6 +51,8 @@ export interface StatsCounts {
   readonly deny: number
   readonly cached: number
   readonly noDecision: number
+  /** Left to the person by the advisor (`defer`). */
+  readonly deferred: number
   readonly skippedByBreaker: number
   readonly averageLatencyMs?: number
 }
@@ -59,6 +63,7 @@ export function countAudit(audit: readonly StatsEntry[]): StatsCounts {
   let deny = 0
   let cached = 0
   let noDecision = 0
+  let deferred = 0
   let skippedByBreaker = 0
   let latencySum = 0
   let latencyN = 0
@@ -68,7 +73,8 @@ export function countAudit(audit: readonly StatsEntry[]): StatsCounts {
       continue
     }
     if (entry.verdict === "ask") {
-      noDecision++
+      if (entry.reason.startsWith(DEFERRED_PREFIX)) deferred++
+      else noDecision++
       continue
     }
     if (entry.verdict === "allow") allow++
@@ -83,6 +89,7 @@ export function countAudit(audit: readonly StatsEntry[]): StatsCounts {
     deny,
     cached,
     noDecision,
+    deferred,
     skippedByBreaker,
     ...(latencyN > 0 ? { averageLatencyMs: Math.round(latencySum / latencyN) } : {}),
   }
@@ -98,7 +105,7 @@ export function renderAdvisorStats(input: StatsInput): string {
     say("head", { total: counts.total, max: input.maxEntries ?? 100 }),
     say("decisions", { n: counts.allow + counts.deny, allow: counts.allow, deny: counts.deny, cached: counts.cached }) +
       (counts.averageLatencyMs !== undefined ? say("latency", { ms: counts.averageLatencyMs }) : ""),
-    say("none", { none: counts.noDecision, skipped: counts.skippedByBreaker }),
+    say("none", { none: counts.noDecision, deferred: counts.deferred, skipped: counts.skippedByBreaker }),
     say("model", { model: f.model ?? say("defaultModel"), candidate: f.candidate }),
     say("breaker", { failures: f.failures, state: open ? say("open", { until: utc(input.breakerUntil!) }) : say("closed"), trips: f.trips }),
     ...(f.lastFailure ? [say("lastFailure", { reason: `${f.lastFailure}${f.lastFailureAt ? ` (${utc(f.lastFailureAt)})` : ""}` })] : []),

@@ -19,6 +19,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { riskMarkOf } from "./risk-mark.js"
 
 /** El `Global.Path.tmp` de OpenCode: `path.join(os.tmpdir(), "opencode")`. */
 export function opencodeTempDir(): string {
@@ -47,6 +48,8 @@ interface PermissionEvaluationEvent {
 /** `ask` → `allow` cuando todo lo pedido está en el directorio temporal. */
 export function applyTempAccess(event: PermissionEvaluationEvent, dir = opencodeTempDir()): boolean {
   if (event.effect !== "ask" || event.action !== "external_directory") return false
+  // A risk class that only the person answers (`credentials: "person"` and a `.ssh` folder in here).
+  if (riskMarkOf(event)?.route === "person") return false
   if (event.resources.length === 0 || !event.resources.every((resource) => insideDir(resource, dir))) return false
   event.effect = "allow"
   return true

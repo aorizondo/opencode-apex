@@ -108,6 +108,7 @@ To go back to the 2.4 behaviour of everything at once, see [MIGRATION-2.5.md](do
 /apex-grants               permissions apex remembers (revoke one with: /apex-grants revoke <id>)
 /apex-swarm permissions    what each agent may do, and why
 /apex-guard                what the guard allowed, denied and asked
+/apex-risk                 what the newer risk classes would have asked
 /apex-live-output          shell output in the terminal
 ```
 

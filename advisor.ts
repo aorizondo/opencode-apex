@@ -27,7 +27,8 @@ import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent.js"
 import { recordAdvisorGrant } from "./core/grants.js"
-import { markForcedAsk } from "./core/forced-ask.js"
+import { isForcedAsk, markForcedAsk } from "./core/forced-ask.js"
+import { isOneUse, riskGuidance, riskMarkOf } from "./core/risk-mark.js"
 import { actionFilter as buildActionFilter } from "./core/advisor-actions.js"
 import { clearPermissionReason, notePermissionReason } from "./core/permission-record.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
@@ -102,7 +103,7 @@ import {
   recordAdvisorSuccess,
   type FailoverConfig,
 } from "./core/advisor-failover.js"
-import { renderAdvisorStats } from "./core/advisor-stats.js"
+import { DEFERRED_PREFIX, renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { deliverViaFork, forkPermission, isSummaryFork, liveForkIO, memoryForkRoot, effectiveRoute, settleForkTurn } from "./core/memory-fork.js"
 import { shadow } from "./core/shadow.js"
@@ -1463,14 +1464,24 @@ export function register(
           relatedBlock = outcome.block
         }
 
-        // Filtro de acciones; por defecto solo cuando el usuario no resolvió ("ask").
-        if (!judges(e.action)) {
+        // The risk class that raised this ask (core/risk-classes.ts), while it is still an ask. A forced ask (a guard rule)
+        // keeps its own handling: the class does not route it here.
+        const risk = e.effect === "ask" ? riskMarkOf(e) : undefined
+        if (risk?.route === "person") {
+          notePermissionReason(e, "person-class")
+          return
+        }
+        const classed = risk !== undefined && !isForcedAsk(e)
+
+        // Filtro de acciones; por defecto solo cuando el usuario no resolvió ("ask"). A risk class skips the filter.
+        if (!classed && !judges(e.action)) {
           if (e.effect === "ask") notePermissionReason(e, "filtered-action")
           else clearPermissionReason(e)
           return
         }
-        if (!evaluateAll && e.effect !== "ask") {
-          // Allowed or denied before the advisor: never published, so a note an earlier hook left goes.
+        if (e.effect === "deny" || (!evaluateAll && e.effect !== "ask")) {
+          // Allowed or denied before the advisor: never published, so a note an earlier hook left goes. A deny is final, so
+          // `evaluate: "all"` does not spend a model call on it.
           clearPermissionReason(e)
           return
         }
@@ -1523,8 +1534,10 @@ export function register(
         const cacheKey = permissionCacheKey(e, `${processes?.text ?? ""}${planKey}`, rootID)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
+        // An allow for what goes out or reads secrets is for one call: it is neither kept nor used again.
+        const once = isOneUse(e)
         const cached = cache.get(cacheKey)
-        if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+        if (cached && !(once && cached.verdict === "allow") && Date.now() - cached.timestamp < CACHE_TTL_MS) {
           const before = e.effect
           applyDecision(e, cached.verdict, cached.reason, decisive)
           if (e.effect !== "ask") clearPermissionReason(e)
@@ -1569,6 +1582,7 @@ export function register(
           template,
           location: config.location,
           processes: processes ? clip(processes.text, maxPermissionChars) : undefined,
+          ...(risk ? { risk: riskGuidance(risk.id) } : {}),
           conversation,
           activity: activityText,
           model: currentModel(),
@@ -1596,6 +1610,20 @@ export function register(
         }
 
         recordAdvisorSuccess()
+        if (decision.decision === "defer") {
+          // The person answers this one. Nothing is cached and no grant is made, so the next such call is judged again.
+          applyDefer(e, decision.reason ?? "", decisive)
+          if (e.effect === "ask") notePermissionReason(e, "deferred")
+          countStat("advisor", "deferred")
+          await addAuditEntry(ctx.storage, {
+            action: e.action,
+            resources: e.resources,
+            verdict: "ask",
+            reason: decision.reason ? `${DEFERRED_PREFIX}: ${decision.reason}` : DEFERRED_PREFIX,
+            latencyMs: Date.now() - startedAt,
+          })
+          return
+        }
         const before = e.effect
         applyDecision(e, decision.decision, decision.reason ?? "", decisive)
         if (e.effect !== "ask") clearPermissionReason(e)
@@ -1604,12 +1632,14 @@ export function register(
         // Un allow del advisor recién decidido (no de caché) puede recordarse como grant.
         if (grantsOptions && decision.decision === "allow" && e.effect === "allow") await recordAdvisorGrant(ctx, e, grantsOptions)
 
-        cache.set(cacheKey, {
-          verdict: decision.decision,
-          reason: decision.reason ?? "",
-          timestamp: Date.now(),
-        })
-        await saveCache(ctx.storage, cache)
+        if (!(once && decision.decision === "allow")) {
+          cache.set(cacheKey, {
+            verdict: decision.decision,
+            reason: decision.reason ?? "",
+            timestamp: Date.now(),
+          })
+          await saveCache(ctx.storage, cache)
+        }
 
         await addAuditEntry(ctx.storage, {
           action: e.action,
@@ -1864,11 +1894,6 @@ function serverCall(ctx: Plugin.Context): ServerCall {
 }
 
 /**
- * Aplica la decisión al evento de permiso.
- *  - decisive=true  → allow/deny sustituyen el efecto (deny deja el motivo).
- *  - decisive=false → no se toca el efecto; la decisión se anota en el mensaje.
- */
-/**
  * Tour (paso 3, «Advisor»): cuenta un permiso que el advisor resolvió sin preguntar. Solo si
  * `before` era `ask` y ahora es allow/deny; con `decisive: false` no cuenta (la persona decide).
  */
@@ -1878,12 +1903,19 @@ export function countDecided(before: string, event: { effect: string }, cached: 
   if (cached) countStat("advisor", "cached")
 }
 
-function applyDecision(
-  event: PermissionEvaluationEvent,
+/**
+ * Aplica la decisión al evento de permiso.
+ *  - decisive=true  → allow/deny sustituyen el efecto (deny deja el motivo).
+ *  - decisive=false → no se toca el efecto; la decisión se anota en el mensaje.
+ *  - a `deny` that is already there (the guard, a lane; reached with `evaluate: "all"`) is final, with its message.
+ */
+export function applyDecision(
+  event: { effect: "allow" | "deny" | "ask"; message?: string },
   decision: "allow" | "deny",
   reason: string,
   decisive: boolean,
 ): void {
+  if (event.effect === "deny") return
   if (decisive) {
     event.effect = decision
     if (decision === "deny") {
@@ -1893,6 +1925,17 @@ function applyDecision(
   }
 
   const note = `⚖ apex.advisor: ${decision}${reason ? ` — ${reason}` : ""}`
+  event.message = event.message ? `${event.message}\n${note}` : note
+}
+
+/**
+ * `defer`: the person decides. With `decisive` an allow judged because of `evaluate: "all"` becomes an ask; a deny is never
+ * touched. The advisor's reason goes into the message the prompt shows.
+ */
+export function applyDefer(event: { effect: "allow" | "deny" | "ask"; message?: string }, reason: string, decisive: boolean): void {
+  if (event.effect === "deny") return
+  if (decisive) event.effect = "ask"
+  const note = `⚖ apex.advisor: defer${reason ? ` — ${reason}` : ""}`
   event.message = event.message ? `${event.message}\n${note}` : note
 }
 

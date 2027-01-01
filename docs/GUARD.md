@@ -180,7 +180,7 @@ guard was about to forbid.
 
 With the [swarm](SWARM.md#permissions) on, its per-role hook runs **before** the guard: swarm, then guard, then advisor. The
 swarm ships defaults. The guard is your explicit configuration, so it gets the last word: a guard `deny` holds over a swarm lift,
-and a guard `allow` can open something the swarm denied. Swarm decisions appear in the same report, labelled `swarm: …`. When
+and a guard `allow` can open something the swarm denied. Swarm decisions appear in the same report, labelled `swarm: …`, and the asks of a [risk class](SWARM.md#risk-classes), labelled `risk <class>: …`. When
 the guard denies a call to a swarm subagent, the message tells it not to work around the denial and to ask the orchestrator.
 
 The guard's hook is wrapped in `try/catch`: a hook that throws would stop the chain and silently disable every hook after it,

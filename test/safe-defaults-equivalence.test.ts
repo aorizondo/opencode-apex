@@ -4,12 +4,13 @@
  * rules are parsed from their opencode.json text (comments included) by the same reader apex uses.
  *
  * The pipeline is the real one, in hook order: OpenCode's findLast evaluation → role lane (swarm.ts applyRolePolicy) →
- * safe defaults → guard (core/guard.ts decide, default rules) → temp dir (core/temp-access.ts).
+ * risk classes → guard (core/guard.ts decide, default rules) → temp dir (core/temp-access.ts).
  * Run: bun test/safe-defaults-equivalence.test.ts
  */
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const SD = await import(`${APEX}/core/safe-defaults.ts`)
+const RISK = await import(`${APEX}/core/risk-classes.ts`)
 const PR = await import(`${APEX}/core/person-rules.ts`)
 const CFG = await import(`${APEX}/core/config.ts`)
 const POL = await import(`${APEX}/core/swarm-policy.ts`)
@@ -80,14 +81,14 @@ function finalEffect(world: World, agent: string, action: string, resources: str
   const policies = Object.fromEntries(Object.entries(POL.rolePolicies(PROJ, { strictLanes: world.strictLanes })))
   const event = { sessionID: "s", agent, action, resources, effect: incoming, message: undefined as string | undefined }
   SW.applyRolePolicy(event, policies, { projectDir: PROJ, home: "/home/u", autoAllow: true })
-  if (world.safe) SW.applySafeDefaults(event, world.safe)
+  if (world.safe) RISK.applyRiskClasses(event, world.safe, () => {})
   const verdict = CORE.decide(guardConfig, { agent, action, resources, incoming: event.effect, opaque: false }, { projectDir: PROJ, home: "/home/u" })
   event.effect = verdict.effect
   TA.applyTempAccess(event, TEMP)
   return event.effect
 }
 
-const safeFor = (person: any) => SD.createSafeDefaults({ roles: new Set(AGENTS), person, servers: () => ["beeper"], ownServers: ["apex"], tempDir: TEMP })
+const safeFor = (person: any) => RISK.createRiskEngine({ modes: RISK.riskModes(effectiveS), person, servers: () => ["beeper"], ownServers: ["apex"], tempDir: TEMP })
 
 /**
  * Same baseline of other rules in both worlds. M appends the maintainer's rules (a later rule wins); S has nothing and

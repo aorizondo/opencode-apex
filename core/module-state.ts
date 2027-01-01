@@ -126,7 +126,8 @@ export function featureStates(config: Cfg, modules: Record<string, boolean>): Fe
   const store = String(config.memory?.store ?? "apex")
   add("memory.store", store !== "apex", store !== "apex" ? store : undefined)
   const swarm = modules.swarm === true
-  add("swarm.safeDefaults", swarm && bool(config.swarm?.safeDefaults))
+  // The risk classes it turns on run without the swarm too (core/risk-classes.ts).
+  add("swarm.safeDefaults", bool(config.swarm?.safeDefaults))
   add("swarm.compactionAgent", swarm && bool(config.swarm?.compactionAgent))
   add("swarm.fanout", swarm && bool(config.swarm?.fanout?.enabled))
   const plan = modules.plan === true

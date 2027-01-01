@@ -10,8 +10,8 @@ prompt, append to it, or change its permissions. Nothing is locked.
 There is nothing to switch on: the defaults apply once apex is installed.
 
 - Prompt text you add (`agents.<id>.promptAppend`, `swarm.house`) is **unset** by default.
-- The careful permissions of the swarm agents come from `swarm.safeDefaults`, **on** by default: swarm agents ask before
-  `external_directory`, destructive shell commands and MCP tools that write. It also fills advisor `timeoutMs` (45000),
+- The careful permissions of every agent come from the [risk classes](SWARM.md#risk-classes). `swarm.safeDefaults`, **on** by
+  default, makes agents ask before `external_directory`, destructive shell commands and MCP tools that write. It also fills advisor `timeoutMs` (45000),
   `conversationMessages` (5), `actions` and `swarm.strictLanes`, only for the keys you did not set. A rule of yours aimed at
   the thing (`"rm -rf node_modules": "allow"`) wins over it; a blanket `shell: allow` does not.
   `"swarm": { "safeDefaults": false }` turns it off. The key is global-only (see

@@ -3,7 +3,7 @@
  * Person-only readout (sayHidden), no model call.
  *
  * The layers, in the order the hooks run: the person's config (their rule, or OpenCode's own `ask` when there is none),
- * then the role lane (core/swarm-policy.ts), then the safe defaults (core/safe-defaults.ts), then the temp-dir rule
+ * then the role lane (core/swarm-policy.ts), then the risk classes (core/risk-classes.ts), then the temp-dir rule
  * (core/temp-access.ts). It is a model of those layers on sample calls, not a log: OpenCode's built-in agent rules,
  * saved "Allow always" approvals and the guard's own rules (/apex-guard) are not in it.
  */
@@ -11,7 +11,7 @@
 import { decideRole, type RolePolicies } from "./swarm-policy.js"
 import { insideDir } from "./temp-access.js"
 import { personVerdict, type PersonRules } from "./person-rules.js"
-import type { SafeDefaults } from "./safe-defaults.js"
+import type { RiskEngine } from "./risk-classes.js"
 import type { GuardEffect } from "./guard.js"
 import { personSay } from "./speaking.js"
 import { EN, ES } from "./text/swarm-text.js"
@@ -20,7 +20,7 @@ const say = personSay(EN, ES)
 
 export interface PermissionReportInput {
   readonly policies: RolePolicies
-  readonly safe: SafeDefaults | undefined
+  readonly risk: RiskEngine | undefined
   readonly person: PersonRules
   readonly servers: readonly string[]
   readonly projectDir: string
@@ -58,11 +58,11 @@ export function decideThroughLayers(input: PermissionReportInput, agent: string,
     effect = lane.effect
     source = say("srcLane", { rule: lane.rule ? `${lane.rule.effect} ${lane.rule.action}${lane.rule.resource ? ` ${lane.rule.resource}` : ""}` : say("srcRole") })
   }
-  // 3. The safe defaults.
-  const safe = input.safe?.decide({ agent, action: probe.action, resources: probe.resources, incoming: effect })
-  if (safe) {
-    effect = safe.effect
-    source = say("srcSafe", { rule: safe.rule })
+  // 3. The risk classes.
+  const risk = input.risk?.decide({ agent, action: probe.action, resources: probe.resources, incoming: effect })
+  if (risk) {
+    effect = risk.effect
+    source = say("srcRisk", { id: risk.id, rule: risk.rule })
   }
   // 4. OpenCode's temp dir.
   if (effect === "ask" && probe.action === "external_directory" && probe.resources.every((resource) => insideDir(resource, input.tempDir))) {
@@ -77,8 +77,8 @@ export function permissionReport(input: PermissionReportInput, argument = ""): s
   const agents = Object.keys(input.policies).filter((agent) => !wanted || agent === wanted)
   if (agents.length === 0) return say("noAgent", { name: wanted, list: Object.keys(input.policies).join(", ") })
 
-  // The first MCP server apex judges (the servers are only read with safe defaults on).
-  const server = input.servers.find((name) => input.safe?.mcpOf(`${name}_x`) !== undefined)
+  // The first MCP server apex judges.
+  const server = input.servers.find((name) => input.risk?.mcpOf(`${name}_x`) !== undefined)
   const probes: Probe[] = [
     { label: "shell: git log", action: "shell", resources: ["git log"] },
     { label: "shell: rm -rf build", action: "shell", resources: ["rm -rf build"] },
@@ -96,7 +96,7 @@ export function permissionReport(input: PermissionReportInput, argument = ""): s
   ]
 
   const lines = [
-    say("permHead", { state: say(input.safe ? "on" : "off") }),
+    say("permHead", { state: say(input.risk?.enforcing ? "on" : "off") }),
     say("permNot"),
   ]
   for (const agent of agents) {
