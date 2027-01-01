@@ -19,6 +19,8 @@ export interface CallSnapshot {
   micSilent?: boolean
   /** A call in the browser that has not begun: its page is not open yet, or waits for the person. */
   stage?: "page" | "mic"
+  /** Nobody has talked for a while in a call that cannot ask aloud. `last`: the countdown before hanging up. `work`: a request is still being worked on. */
+  idle?: { last: boolean; work: boolean; leftMs: number }
 }
 
 /** The `call.status` reply (core/wb-voice-call-rpc.ts). */
@@ -62,6 +64,7 @@ export function snapshotOf(out: unknown): CallSnapshot | null {
     model: typeof s.model === "string" ? s.model : "",
     ...(s.micSilent === true ? { micSilent: true } : {}),
     ...(s.stage === "page" || s.stage === "mic" ? { stage: s.stage } : {}),
+    ...(isObj(s.idle) ? { idle: { last: s.idle.last === true, work: s.idle.work === true, leftMs: typeof s.idle.leftMs === "number" ? s.idle.leftMs : 0 } } : {}),
     ...(typeof s.error === "string" ? { error: s.error } : {}),
     ...(typeof s.errorCode === "string" ? { errorCode: s.errorCode } : {}),
   }
@@ -111,6 +114,14 @@ export function errorLine(code: string | undefined, error: string | undefined, s
   return error && error.trim() !== "" ? error.trim().slice(0, 200) : say("failed")
 }
 
+/** The question of a call nobody talks in, with the seconds left once it counts down. Empty: there is none. */
+export function idleLine(snapshot: CallSnapshot | null, say: (word: CallWord) => string): string {
+  const idle = snapshot && inCall(snapshot) ? snapshot.idle : undefined
+  if (!idle) return ""
+  const line = say(idle.last ? (idle.work ? "idleLastWork" : "idleLast") : idle.work ? "idleWork" : "idle")
+  return (idle.last ? `${line} ${Math.ceil(idle.leftMs / 1000)} s` : line) + (snapshot!.muted ? ` ${say("idleMuted")}` : "")
+}
+
 /** `m:ss` or `h:mm:ss`. */
 export function clock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -125,7 +136,7 @@ export function clock(ms: number): string {
 export function sameSnapshot(a: CallSnapshot | null, b: CallSnapshot | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.stage === b.stage && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
+  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.stage === b.stage && a.idle?.last === b.idle?.last && a.idle?.work === b.idle?.work && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
 }
 
 /** The call counts as running while its snapshot is not `ended`. */

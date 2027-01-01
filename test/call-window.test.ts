@@ -420,6 +420,25 @@ console.log("a call in the browser")
   check("the page is open: what to do in it, and no button to open it again", (await until(() => textOf(w.draw()).includes("Pulsa Empezar llamada"))) && find(w.draw(), (n) => n.props.key === "apex-call-page").length === 0, textOf(w.draw()))
   snapshot = { ...snapshot, stage: undefined, phase: "listening", elapsedMs: 1000 }
   check("then it is a call like any other", (await until(() => textOf(w.draw()).includes("Escuchando"))) && find(w.draw(), (n) => n.props.key === "apex-call-mute").length === 1, textOf(w.draw()))
+  snapshot = { ...snapshot, idle: { last: false, work: false, leftMs: 45_000 } }
+  check("nobody talks: the drawer asks, with a button", (await until(() => textOf(w.draw()).includes("¿Sigues ahí?"))) && find(w.draw(), (n) => n.props.key === "apex-call-keep")[0]?.props.text === "Mantener la llamada", textOf(w.draw()))
+  snapshot = { ...snapshot, idle: { last: true, work: false, leftMs: 14_200 } }
+  check("then it counts down", await until(() => textOf(w.draw()).includes("se cuelga en 15 s")), textOf(w.draw()))
+  snapshot = { ...snapshot, idle: { last: true, work: false, leftMs: 9_900 } }
+  check("second by second", await until(() => textOf(w.draw()).includes("se cuelga en 10 s")), textOf(w.draw()))
+  const keep = find(w.draw(), (n) => n.props.key === "apex-call-keep")[0]!
+  snapshot = { ...snapshot, idle: undefined }
+  ;(keep.props.onPress as () => void)()
+  check("the button keeps the call", w.rpcs.some((r) => r.method === "call.keep") && !textOf(w.draw()).includes("se cuelga") && textOf(w.draw()).includes("Escuchando"), textOf(w.draw()))
+  snapshot = { ...snapshot, phase: "ended", error: "x", errorCode: "silence" }
+  check("hung up for silence: it says so", await until(() => textOf(w.draw()).includes("nadie hablaba")), textOf(w.draw()))
+  await wait(4_200)
+  check("and it stays there to be read", textOf(w.draw()).includes("nadie hablaba"), textOf(w.draw()))
+
+  // Another call, which ends another way.
+  snapshot = { ...snapshot, phase: "listening", error: undefined, errorCode: undefined }
+  presser(w)()
+  await until(() => textOf(w.draw()).includes("Escuchando"))
   snapshot = { ...snapshot, phase: "ended", error: "x", errorCode: "mic-denied" }
   check("and why it ended is told in words", await until(() => textOf(w.draw()).includes("El navegador no permitió el micrófono")), textOf(w.draw()))
 

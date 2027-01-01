@@ -237,14 +237,35 @@ The e2e scripts run everything but the window, the microphone and the speakers (
 
 ### Voice call in the browser
 
-Off by default. With `voice.call.web.enabled` the call button of OpenCode Web opens a **call page** in another window: that page is the microphone and the speaker of the call. In the Desktop app the button calls as before, and the menu next to it gets **In the browser**.
+Off by default. With `voice.call.web.enabled` the call button of OpenCode Web opens a **call page**, and the call is made in a small window of its own: that window is the microphone and the speaker of the call. In the Desktop app the button calls as before, and the menu next to it gets **In the browser**.
 
 1. Press the call button in the session. The page opens; if the browser blocked it, the drawer above the composer has **Open the call page**.
-2. Press **Start call** in the page and allow the microphone. That press takes the place of `voice.call.confirm`, which does not ask for these calls. A soft tone says it listens. It does not greet you: this kind of voice only speaks after you do.
-3. In Chrome and Edge a small window stays on top with the state, what was heard and said, a sound level, **Mute** and **Hang up**, while you go back to OpenCode. Closing it does not hang up; the page can open it again. Other browsers keep the same controls in the page.
-4. The page must stay open. Closing or reloading it ends the call; the work it asked for goes on in the session. The drawer in OpenCode follows the call too, with its own mute and hang up.
+2. Press **Start call** in the page and allow the microphone. The call opens in a small window; once it is connected the page closes by itself and the browser shows the tab it came from, OpenCode ([where that works](#back-to-opencode)). That press takes the place of `voice.call.confirm`, which does not ask for these calls. A soft tone says it listens. It does not greet you: this kind of voice only speaks after you do.
+3. The small window has the state, what was heard and said, a sound level, **Mute** and **Hang up**. In Chrome and Edge, **Keep on top** puts the same controls in a window that stays over the others; closing that one does not hang up.
+4. The small window must stay open. Closing or reloading it ends the call; the work it asked for goes on in the session. The drawer in OpenCode follows the call too, with its own mute and hang up.
 
-Each link opens one page, for one call. It expires after 2 minutes unopened, and after 2 more if nobody presses Start. With nobody talking the call hangs up at the limits of `voice.call.silenceSeconds` and `voice.call.workMinutes`, without asking first.
+Each link opens one page, for one call. It expires after 2 minutes unopened, and after 2 more if nobody presses Start.
+
+**When nobody talks.** This voice cannot ask you aloud, so the call asks with a tone and a notice, in its window and in the drawer of OpenCode:
+
+| With the defaults | What happens |
+| --- | --- |
+| 30 s of silence (`voice.call.silenceSeconds`) | A soft tone and "Are you there?". |
+| 30 s later (the same time again) | Another tone, and a countdown of 15 s (of `silenceSeconds` when that is less). |
+| at the end of the countdown | It hangs up. The window and the drawer say why, and stay until you close them. |
+
+Talking or pressing **Keep the call**, in either place, starts the count again. The microphone is closed for the moment a tone sounds, so the tone is never taken for you. While a request is being worked on the limit is `voice.call.workMinutes` instead, and the same two warnings come before it: at 4:15 and 4:45 of the default 5 minutes. `0` in either one: never.
+
+#### Back to OpenCode
+
+OpenCode opens the page without a link back to itself (`noopener`), and a page cannot bring another tab to the front. What does work is closing: the browser then shows the tab the page came from. That is why the call moves to a small window.
+
+- **Chrome, Edge and other Chromium browsers:** automatic, when the call is connected and never before the microphone is allowed. The small window may keep the keyboard until you click in OpenCode. Checked in Chromium with OpenCode Web.
+- **Firefox:** the same is expected. Checked only in headless Firefox with minimal pages that use the same headers and opening flags, not with OpenCode Web nor a call.
+- **The small window closes or shows an error before the call is in it:** closed, the call ends at once and you can call again; with an error page, after 8 seconds the page offers **Start call** again and the call is made there.
+- **Safari:** not checked. If the page does not close, it says that the call is on and that you can close it.
+- **A browser that blocks the small window, and phones and tablets:** the call stays in the page, which tells you to go back to the OpenCode tab. Do not close the page. In Chrome and Edge the floating window opens with the press, as it did in 2.5.5.
+- **From the Desktop app:** the page closes too, but the browser cannot bring the app to the front.
 
 **What it needs.** OpenCode 2.7.0 or later, and a `voice.call.model` that OpenCode lists among its voice models with the `openai-live` protocol over WebRTC. OpenCode brokers the call (`POST /api/experimental/voice/session`): the browser sends its audio straight to the voice server, and no key reaches the page. That endpoint is experimental; if a later OpenCode changes it, the call says so and nothing else is affected.
 

@@ -35,6 +35,8 @@ export interface CallSnapshot {
   readonly micSilent?: boolean
   /** A call in the browser that has not begun: its page is not open yet (`page`), or waits for the person and the microphone (`mic`). */
   readonly stage?: "page" | "mic"
+  /** Nobody has talked for a while and the voice cannot ask aloud (a call in the browser): the question to show. `last`: the countdown before hanging up. `work`: a request is still being worked on. */
+  readonly idle?: { readonly last: boolean; readonly work: boolean; readonly leftMs: number }
 }
 
 /** The common events of both protocols. */

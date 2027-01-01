@@ -6,7 +6,7 @@
  *     `web: true` (voice.call.web.enabled): the microphone and the speaker are a page in the person's browser; the reply carries its `url`, for
  *     the window that asked. That page owns the call (daemon/call-web.ts), so a window that stops asking does not end it.
  *   - call.state: the pump's last snapshot, `{ snapshot, active, sessionID }`. A window that stops asking for 15 s hangs the call up.
- *   - call.mute `{ muted }`, call.stop (`{ call }`: only if it is that one).
+ *   - call.keep: the person is there, in a call nobody talks in. call.mute `{ muted }`, call.stop (`{ call }`: only if it is that one).
  *   - call.scope `{ scope, sessionID? }` (2.4.42): the selector of the window during a call: only one session, or all of them. The butler says it.
  *   - call.toggle `{ lang? }` (2.4.32, the keyboard shortcut through `apex-call`, bin/apex-call.mjs): a call running → hangs it up; none →
  *     starts one for the last active session (or with none, if there is a butler), with no window: that call is not hung up for lack of
@@ -171,6 +171,8 @@ export interface Running {
   lang: string
   /** Started by the shortcut, or made by a page of the browser: no window is needed (no hang-up for lack of polls), bounded by HEADLESS_MAX_MS. */
   readonly headless: boolean
+  /** Made by a page of the browser. */
+  readonly web: boolean
   readonly startedAt: number
   /** Who the voice talks to in this call. */
   readonly mode: CallMode
@@ -421,7 +423,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       url = reply.url
     }
     const id = randomUUID()
-    const call: Running = { id, session: remote ? appSessionPort(deps.session, remote.bridge, () => remote.crossServer && deps.config()?.call.crossServer !== false) : deps.session, asked: new Map(), port, ...(remote ? { remote: remote.bridge } : {}), sessionID, directory, lang, headless, mode, ...(persona ? { persona } : {}), tools: 0, startedAt: deps.now(), lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false, busy: 0, plans: 0, quietUntil: 0 }
+    const call: Running = { id, session: remote ? appSessionPort(deps.session, remote.bridge, () => remote.crossServer && deps.config()?.call.crossServer !== false) : deps.session, asked: new Map(), port, ...(remote ? { remote: remote.bridge } : {}), sessionID, directory, lang, headless, web, mode, ...(persona ? { persona } : {}), tools: 0, startedAt: deps.now(), lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false, busy: 0, plans: 0, quietUntil: 0 }
     const reaches = (): boolean => remote?.crossServer === true && deps.config()?.call.crossServer !== false
     const screen = (): string => {
       const at = remote?.bridge.screen()
@@ -500,9 +502,10 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     call.remote?.close()
     deps.callTool?.(false)
     if (store.running === call && call.snapshot?.phase === "ended") {
-      // Keep the ended state readable until the window has seen it, then forget the call.
-      const seenBy = deps.now() + 5000
-      while (store.running === call && !call.seenEnded && deps.now() < seenBy) await deps.sleep(250)
+      // Keep the ended state readable until the window has seen it, then forget the call. A window of OpenCode behind a call page may be a hidden
+      // tab, whose browser lets it ask only once a minute, and it must still learn why the call ended: whoever read it before does not count.
+      const seenBy = deps.now() + (call.web ? 120_000 : 5000)
+      while (store.running === call && (call.web || !call.seenEnded) && deps.now() < seenBy) await deps.sleep(250)
       if (store.running === call) store.running = undefined
     }
   }
@@ -632,6 +635,13 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     "call.mute": async (input: { muted?: boolean } | undefined) => {
       const reply = await (store.running?.port ?? deps.daemon).post<{ ok?: boolean }>("mute", { muted: input?.muted === true }, false)
       return { ok: reply?.ok === true }
+    },
+
+    /** "Keep the call", pressed under the question of a call nobody talks in (`snapshot.idle`). */
+    "call.keep": async (_input: EmptyInput) => {
+      const call = store.running
+      if (!call || call.stopped) return { ok: false }
+      return { ok: (await call.port.post<{ ok?: boolean }>("keep", {}, false))?.ok === true }
     },
 
     /**

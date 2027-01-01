@@ -7,7 +7,7 @@
  * way below (the daemon of the server holds the audio) stays for a server with `voice.call.desktop.enabled: false`.
  *
  * Old way: the window holds no audio and no key: the daemon owns the microphone, the speakers and the socket to the voice server, and
- * the plugin relays (RPC `call.status`, `call.start`, `call.state`, `call.mute`, `call.stop`; core/wb-voice-call-rpc.ts).
+ * the plugin relays (RPC `call.status`, `call.start`, `call.state`, `call.mute`, `call.keep`, `call.stop`; core/wb-voice-call-rpc.ts).
  * This window starts the call for the session on screen, polls its state twice a second while it runs, and hangs up on the
  * button. A window that is closed stops polling and the plugin hangs the call up after 15 s.
  *
@@ -25,7 +25,7 @@ import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import { callWord, type CallWord } from "./call-text"
-import { aboutOf, clock, endedUnlessActive, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallAbout, type CallSnapshot, type CallStatus } from "./call-model"
+import { aboutOf, clock, endedUnlessActive, errorLine, idleLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallAbout, type CallSnapshot, type CallStatus } from "./call-model"
 import type { CallBridge } from "./call-bridge"
 import { statusRetrySeconds } from "./voice-model"
 import { createDesktopCall, type DesktopCall, type DesktopHost, type ProcLike } from "./call-desktop"
@@ -355,6 +355,16 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     void Server.RpcAsync(RPC_ID, "call.mute", { muted }).catch(() => undefined)
   }
 
+  /** "Keep the call", under the question of a call nobody talks in. The question goes at once; the next state says whether it was heard. */
+  function keepCall(): void {
+    if (snap?.idle) {
+      const { idle: _, ...rest } = snap
+      snap = rest
+      changed.Fire()
+    }
+    void Server.RpcAsync(RPC_ID, "call.keep", {}).catch(() => undefined)
+  }
+
   /** The press of the button, of the menu, of the shortcut or of a handoff: who is called is decided by gui/call-target-model.ts. */
   async function startFrom(pick: Choice | undefined, handedOver = false): Promise<void> {
     if (calling()) return handedOver ? undefined : hangUp()
@@ -553,9 +563,10 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         const phase: CallWord = stage ? (stage === "page" ? "webPage" : "webMic") : s ? phaseWord(s.phase) : starting ? "connecting" : "ended"
         // A silent microphone is shown before anything else: talking to it is talking to nobody.
         const deaf = live && !s!.muted && s!.micSilent === true
-        const dot = deaf ? "status-warning" : failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
+        const idle = idleLine(s, say)
+        const dot = deaf || idle !== "" ? "status-warning" : failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
         return ui.row({ w: "full", justify: "end" }, [
-          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: live && (s!.heard !== "" || s!.said !== "") ? 600 : 380, shrink: true, radius: 8, fill: "surface-1", border: failed ? "status-danger" : deaf ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
+          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: live && (s!.heard !== "" || s!.said !== "") ? 600 : 380, shrink: true, radius: 8, fill: "surface-1", border: failed || s?.idle?.last === true ? "status-danger" : deaf || idle !== "" ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
             ui.row({ minH: 34, pl: 10, pr: 4, gap: 6, align: "center" }, [
               ui.frame({ w: 8, h: 8, radius: 4, fill: dot }, []),
               deaf ? ui.icon("apex-mic-off", { size: 14, color: "status-warning" }) : null,
@@ -590,6 +601,13 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
                   }),
             ]),
             stage === "page" && pageUrl !== "" ? ui.row({ px: 10, pb: 6 }, [ui.button({ key: "apex-call-page", text: say("openPage"), variant: "ghost", onPress: () => System.OpenExternal(pageUrl) })]) : null,
+            idle !== ""
+              ? ui.row({ key: "apex-call-idle", px: 10, pb: 8, gap: 8, align: "center" }, [
+                  ui.text(idle, { size: 13, lineHeight: 19, color: s!.idle!.last ? "status-danger" : "text-base", wrap: true, shrink: true }),
+                  ui.frame({ grow: 1 }, []),
+                  ui.button({ key: "apex-call-keep", text: say("keep"), onPress: keepCall }),
+                ])
+              : null,
             notice !== "" && (live || starting) ? ui.frame({ px: 10, pb: 6 }, [ui.text(notice, { size: 11, color: "status-warning", wrap: true })]) : null,
             live && (s!.heard !== "" || s!.said !== "")
               ? ui.frame({ key: "apex-call-words", direction: "col", px: 12, pb: 10, gap: 6, maxH: 280, scrollY: true }, [

@@ -68,6 +68,10 @@ export const CONNECT_TIMEOUT_MS = 20_000
 export const SILENT_MIC_MS = 4000
 /** After the warning. */
 const LAST_CHANCE_MS = 15_000
+/** How long the first warning about long work stays before the countdown, at most. */
+const WORK_ASK_MS = 30_000
+/** Someone may be starting to talk as the countdown ends: their words have this long to arrive. */
+const LATE_TALK_MS = 7_000
 const BYE_MAX_MS = 10_000
 const STUCK_MS = 120_000
 /** 160 ms: the pop of a Bluetooth microphone lasts 100. */
@@ -273,6 +277,8 @@ export interface CallManager {
   peek(): CallSnapshot | null
   stop(): void
   mute(muted: boolean): boolean
+  /** The person is there (they pressed "Keep the call"): the count of the silence starts again. */
+  keep(): boolean
   state(): StateReply
   /** The session's spoken answer for a delegation. False when there is no such call or delegation. */
   result(id: string, spoken: string, meta?: SpeechMeta): boolean
@@ -340,6 +346,8 @@ interface Call {
   lastTalk: number
   /** How many of the lines for a silent person were said; the last one is the goodbye. */
   nudges: number
+  /** The question shown in a call that cannot ask aloud, since when, and when it hangs up. */
+  idle?: { readonly last: boolean; readonly work: boolean; readonly at: number; readonly endsAt: number }
   /** What the first `session.update` asked for, so it can be asked again without what the server refuses. */
   session: CallSessionOptions
   retried: boolean
@@ -472,6 +480,7 @@ export function createCallManager(deps: CallDeps): CallManager {
   const snapshot = (call: Call): CallSnapshot => ({
     ...snapshotOf(call.state, call.target.name, deps.now()),
     ...(call.state.phase !== "ended" && deps.now() - call.lastSound > MIC_QUIET_MS ? { micSilent: true } : {}),
+    ...(call.state.phase !== "ended" && call.idle ? { idle: { last: call.idle.last, work: call.idle.work, leftMs: Math.max(0, call.idle.endsAt - deps.now()) } } : {}),
   })
 
   function teardown(call: Call): void {
@@ -937,9 +946,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       case "user-text":
         if (event.id) call.transcribing.delete(event.id)
         if (/\p{L}|\p{N}/u.test(event.text)) {
-          call.lastTalk = deps.now()
-          call.nudges = 0
-          call.bye = undefined
+          present(call)
           noteAnswer(call, event.id !== undefined && call.utterances.has(event.id) ? call.utterances.get(event.id) : call.heardAsk, event.text, !event.final)
         } else if (!event.final && call.answer) call.answer = { ...call.answer, words: call.answer.words + event.text }
         call.state = reduce(call.state, event, deps.now())
@@ -1079,6 +1086,40 @@ export function createCallManager(deps: CallDeps): CallManager {
     deps.trace?.("listening")
   }
 
+  /** The person talked, got an answer or said that they are there: the silence counts from now. */
+  function present(call: Call): void {
+    call.lastTalk = deps.now()
+    call.nudges = 0
+    call.bye = undefined
+    call.idle = undefined
+  }
+
+  /**
+   * The same for a call whose voice only speaks after the person does: the question is shown (with a tone, daemon/call-page.ts) instead of said.
+   * Each step lasts from the moment it is shown, so the call never hangs up before both were there, even after the computer slept.
+   */
+  function checkQuiet(call: Call, connectedAt: number, free: boolean, silenceMs: number, workMs: number): void {
+    const now = deps.now()
+    const work = call.pending.size > 0
+    if ((work ? workMs : silenceMs) === 0) return void (call.idle = undefined)
+    const first = work ? Math.min(silenceMs || WORK_ASK_MS, WORK_ASK_MS, workMs / 2) : silenceMs
+    const last = Math.min(first, LAST_CHANCE_MS, ...(work ? [workMs / 4] : []))
+    if (call.idle?.work !== work) call.idle = undefined
+    const talking = !work && (!free || call.state.phase !== "listening")
+    const quiet = now - (work ? call.lastTalk : Math.max(call.lastTalk, connectedAt, call.playUntil))
+    // With work it hangs up at workMs. A noise can keep the server "hearing" for ever: past STUCK_MS that counts as silence too.
+    if (quiet < (work ? workMs - first - last : silenceMs + (talking && !call.idle ? STUCK_MS : 0))) return void (call.idle = undefined)
+    if (!call.idle) return void (call.idle = { last: false, work, at: now, endsAt: now + first + last })
+    const shown = now - call.idle.at
+    if (!call.idle.last) {
+      if (shown >= first) call.idle = { last: true, work, at: now, endsAt: now + last }
+      return
+    }
+    if (shown < last + (talking ? LATE_TALK_MS : 0)) return
+    if (work) hangup(call, "The call ended to save cost. The work goes on in the session.", "long-work")
+    else hangup(call, "The call ended because nobody was talking.", "silence")
+  }
+
   /** A call left open spends money with nobody on it: ask, warn, say goodbye and hang up. */
   function checkSilence(call: Call, silenceMs: number, workMs: number): void {
     if (call.state.connectedAt === undefined) return
@@ -1089,8 +1130,8 @@ export function createCallManager(deps: CallDeps): CallManager {
       if ((free && call.playUntil > call.bye.at) || now - call.bye.at > BYE_MAX_MS) hangup(call, call.bye.error, call.bye.code)
       return
     }
+    if (call.target.quiet) return checkQuiet(call, call.state.connectedAt, free, silenceMs, workMs)
     const goodbye = (line: string, error: string, code: string): void => {
-      if (call.target.quiet) return hangup(call, error, code)
       call.bye = { at: now, error, code }
       say(call, sayMessages(call.target.protocol, null, line))
     }
@@ -1103,11 +1144,6 @@ export function createCallManager(deps: CallDeps): CallManager {
     const over = "The call ended because nobody was talking."
     // A noise can keep the server "hearing" for ever: past this, hang up without a word.
     if (quiet > silenceMs * 2 + STUCK_MS) return hangup(call, over, "silence")
-    // Nothing can be asked aloud: it hangs up when the last of the questions would have been left without an answer.
-    if (call.target.quiet) {
-      if (free && call.state.phase === "listening" && quiet >= silenceMs * 2 + Math.min(silenceMs, LAST_CHANCE_MS)) hangup(call, over, "silence")
-      return
-    }
     if (!free || call.state.phase !== "listening" || quiet < (call.nudges === 2 ? Math.min(silenceMs, LAST_CHANCE_MS) : silenceMs)) return
     const line = quietLine(call.lang, call.nudges, call.state.muted)
     if (++call.nudges > 2) goodbye(line, over, "silence")
@@ -1377,6 +1413,13 @@ export function createCallManager(deps: CallDeps): CallManager {
       return true
     },
 
+    keep() {
+      const call = current
+      if (!call || call.state.phase === "ended") return false
+      present(call)
+      return true
+    },
+
     state() {
       const call = current
       if (!call) return { snapshot: last?.snapshot ?? null, delegations: [] }
@@ -1393,9 +1436,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       const call = current
       if (!call || call.state.phase === "ended" || !call.seen.has(id)) return false
       call.pending.delete(id)
-      call.lastTalk = deps.now()
-      call.nudges = 0
-      call.bye = undefined
+      present(call)
       if (spoken !== "") say(call, sayMessages(call.target.protocol, id, spoken), meta)
       return true
     },
@@ -1406,9 +1447,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       if (!call || call.state.phase === "ended" || name === undefined) return false
       call.running.delete(id)
       call.pending.delete(id)
-      call.lastTalk = deps.now()
-      call.nudges = 0
-      call.bye = undefined
+      present(call)
       if (call.target.protocol !== "openai-realtime") return true
       const body = text.slice(0, 4000)
       say(call, [

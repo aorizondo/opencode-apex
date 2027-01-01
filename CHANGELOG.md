@@ -3,6 +3,18 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.7] — 2027-01-01
+
+### Changed
+
+- **A call in the browser no longer hangs up without a warning.** At `voice.call.silenceSeconds` it plays a soft tone and asks "Are you there?"; the same time later another tone starts a countdown of up to 15 seconds; then it hangs up. The question is in the call's window, in the floating window and in the drawer of OpenCode, each with **Keep the call**; talking answers it too. The microphone is closed while a tone sounds. Long work (`voice.call.workMinutes`) gets the same two warnings before its limit. See [voice call in the browser](docs/WORKBENCH.md#voice-call-in-the-browser).
+- **A call in the browser takes you back to OpenCode when it connects.** **Start call** opens the call in a small window, and the page it was pressed in closes once the call is on, so the browser shows the OpenCode tab again (checked in Chromium with OpenCode Web; in Firefox only with minimal pages that use the same headers and opening flags). If that window closes or fails before the call is in it, the line is free at once or the call is offered in the page again. The floating window that stays on top is now one press away, in **Keep on top**. Where the small window is blocked, and on phones, the call stays in the page, which says how to go back.
+
+### Fixed
+
+- **The OpenCode window says why a call in the browser ended**, also when its tab was hidden or another window read it first. It could say "The call was lost".
+- The floating window stays open with the reason when a call ends by itself.
+
 ## [2.5.6] — 2026-12-31
 
 ### Changed

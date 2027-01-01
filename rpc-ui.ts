@@ -528,6 +528,7 @@ export const UI_RPC_DEFINITION = {
     "call.state": { input: ANY, output: ANY },
     /** `{ muted }` → `{ ok }`. */
     "call.mute": { input: ANY, output: ANY },
+    "call.keep": { input: ANY, output: ANY },
     /** `{ call?, scope: "session" | "global", sessionID?, originServer? }` → `{ ok }` or `{ error, code }`: what the butler of the running call looks after; it says so aloud, and `call.state` or the sync tells when it changed. */
     "call.scope": { input: ANY, output: ANY },
     /** `{}` → `{ ok }`. */
