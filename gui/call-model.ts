@@ -17,6 +17,8 @@ export interface CallSnapshot {
   errorCode?: string
   model: string
   micSilent?: boolean
+  /** A call in the browser that has not begun: its page is not open yet, or waits for the person. */
+  stage?: "page" | "mic"
 }
 
 /** The `call.status` reply (core/wb-voice-call-rpc.ts). */
@@ -34,6 +36,8 @@ export interface CallStatus {
   confirm?: boolean
   greeting?: boolean
   crossServer?: boolean
+  /** The server can make calls with a page of the browser (voice.call.web.enabled). */
+  web?: boolean
   /** Which server process answers: the app may list one server twice, by its local and by its tunnel address. */
   server?: string
   /** The name of its computer. */
@@ -57,6 +61,7 @@ export function snapshotOf(out: unknown): CallSnapshot | null {
     said: typeof s.said === "string" ? s.said : "",
     model: typeof s.model === "string" ? s.model : "",
     ...(s.micSilent === true ? { micSilent: true } : {}),
+    ...(s.stage === "page" || s.stage === "mic" ? { stage: s.stage } : {}),
     ...(typeof s.error === "string" ? { error: s.error } : {}),
     ...(typeof s.errorCode === "string" ? { errorCode: s.errorCode } : {}),
   }
@@ -81,6 +86,7 @@ export function statusOf(out: unknown): CallStatus | null {
     ...(typeof out.confirm === "boolean" ? { confirm: out.confirm } : {}),
     ...(typeof out.greeting === "boolean" ? { greeting: out.greeting } : {}),
     ...(typeof out.crossServer === "boolean" ? { crossServer: out.crossServer } : {}),
+    ...(out.web === true ? { web: true } : {}),
     ...(typeof out.server === "string" && out.server !== "" ? { server: out.server.slice(0, 64) } : {}),
     ...(typeof out.host === "string" && out.host !== "" ? { host: out.host.slice(0, 64) } : {}),
   }
@@ -119,7 +125,7 @@ export function clock(ms: number): string {
 export function sameSnapshot(a: CallSnapshot | null, b: CallSnapshot | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
+  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.stage === b.stage && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
 }
 
 /** The call counts as running while its snapshot is not `ended`. */

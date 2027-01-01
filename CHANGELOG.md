@@ -3,6 +3,16 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Voice calls in the browser** (`voice.call.web.enabled`, off by default). The call button of OpenCode Web opens a call page that is the microphone and the speaker of the call, with a floating window in Chrome and Edge (state, what was heard and said, level, mute, hang up) that stays on top while you work. OpenCode brokers the call over WebRTC, so no key reaches the browser. The Desktop app keeps its own call and gets **In the browser** in the call menu. `voice.call.web.url` and `voice.call.web.port` serve the page behind a reverse proxy when the browser is on another computer. All three are read from the global config only. See [voice call in the browser](docs/WORKBENCH.md#voice-call-in-the-browser).
+
+### Changed
+
+- **GPT-Live calls, every kind:** when the voice server sends its own reading of a request (`delegation.x_task`) and your transcribed words are missing, that reading is used, marked as not your own words. When it says that you interrupted its voice, the call goes back to listening at once.
+
 ## [2.5.4] — 2026-12-31
 
 ### Changed

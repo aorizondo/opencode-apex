@@ -235,6 +235,76 @@ The e2e scripts run everything but the window, the microphone and the speakers (
 6. With the app open, press the shortcut: it must call where you look; close the app and press again: the old call (on localhost) starts.
 7. During a call, change the selector Session | Global next to the button: the voice says it and the call goes on. In Session, open another session and speak: it asks once whether to go on there.
 
+### Voice call in the browser
+
+Off by default. With `voice.call.web.enabled` the call button of OpenCode Web opens a **call page** in another window: that page is the microphone and the speaker of the call. In the Desktop app the button calls as before, and the menu next to it gets **In the browser**.
+
+1. Press the call button in the session. The page opens; if the browser blocked it, the drawer above the composer has **Open the call page**.
+2. Press **Start call** in the page and allow the microphone. That press takes the place of `voice.call.confirm`, which does not ask for these calls. A soft tone says it listens. It does not greet you: this kind of voice only speaks after you do.
+3. In Chrome and Edge a small window stays on top with the state, what was heard and said, a sound level, **Mute** and **Hang up**, while you go back to OpenCode. Closing it does not hang up; the page can open it again. Other browsers keep the same controls in the page.
+4. The page must stay open. Closing or reloading it ends the call; the work it asked for goes on in the session. The drawer in OpenCode follows the call too, with its own mute and hang up.
+
+Each link opens one page, for one call. It expires after 2 minutes unopened, and after 2 more if nobody presses Start. With nobody talking the call hangs up at the limits of `voice.call.silenceSeconds` and `voice.call.workMinutes`, without asking first.
+
+**What it needs.** OpenCode 2.7.0 or later, and a `voice.call.model` that OpenCode lists among its voice models with the `openai-live` protocol over WebRTC. OpenCode brokers the call (`POST /api/experimental/voice/session`): the browser sends its audio straight to the voice server, and no key reaches the page. That endpoint is experimental; if a later OpenCode changes it, the call says so and nothing else is affected.
+
+**The address.** A browser gives the microphone only to `https` or to its own computer.
+
+- Browser and OpenCode on the same computer: `voice.call.web.enabled: true` is enough. The page is at `http://127.0.0.1:<free port>`.
+- OpenCode on another computer: give the page an address behind your reverse proxy.
+
+```json
+{ "voice": { "enabled": true, "call": { "enabled": true, "model": "openai/gpt-live-1.1", "web": { "enabled": true, "url": "https://code.example.com/apex-call", "port": 47821 } } } }
+```
+
+The daemon then listens on `0.0.0.0:47821` from the first call until it stops, and serves only the call page there. Let only the proxy reach that port. The proxy may keep the path or take it off. It must not hold back the replies (the page listens to a stream), and should not log these addresses, since each one carries the call's token.
+
+```nginx
+location /apex-call/ {
+  proxy_pass http://127.0.0.1:47821;
+  proxy_http_version 1.1;
+  proxy_buffering off;
+  proxy_read_timeout 1h;
+  access_log off;
+}
+```
+
+```caddy
+code.example.com {
+  reverse_proxy /apex-call/* 127.0.0.1:47821 {
+    flush_interval -1
+  }
+  reverse_proxy 127.0.0.1:4096
+}
+```
+
+With Traefik (what Easypanel runs), a router of its own, with none of the middlewares of the app:
+
+```yaml
+http:
+  routers:
+    apex-call:
+      rule: Host(`code.example.com`) && PathPrefix(`/apex-call/`)
+      entryPoints: [https]
+      tls: {}
+      service: apex-call
+  services:
+    apex-call:
+      loadBalancer:
+        servers:
+          - url: http://opencode:47821   # the container OpenCode runs in, over the network it shares with Traefik
+```
+
+- In Easypanel, the same is one more domain of the OpenCode service: host `code.example.com`, path `/apex-call/`, port `47821`.
+- Do not publish `47821` on the host (no entry in `ports:`, nor in Easypanel's **Ports**): only Traefik has to reach it.
+- No `buffering` and no `compress` middleware on this router: they hold the stream back.
+- Leave Traefik's access log off, or keep this router out of it.
+
+**No login in front of it.** If the proxy asks for a login of its own (basic auth, forward auth, an access portal), leave `/apex-call/` out of it: the page sends no credentials, so its requests would be refused. The link is the key: random, for one page and one call, and it expires.
+**What the page can do.** Its token is random and good for one page. It has a strict policy (only its own script, no other site, no frame), stores nothing, and never reads the storage of OpenCode's web app, even on the same address. It sees only the state and the words of its call.
+
+**Check it.** `scripts/web-call-e2e.ts` makes a whole call with a headless Chromium, an isolated OpenCode and a voice gateway with a mock backend.
+
 ### The voice and the butler as agents
 
 `voice.call.agent` is an OpenCode agent for the voice model, in every mode: its `system` text is the voice's prompt (personality, tone, instructions) and its permissions say which tools the voice may have. Unset, apex's own prompt is used. When `delegate` is on, apex adds one line to the agent's prompt, the description of that function, so the prompt need not mention it; it adds nothing else.
@@ -332,7 +402,7 @@ One key starts a call, or hangs up a running one. OpenCode has no global shortcu
 
 ### RPC
 
-`apex-ui`: `call.status`, `call.start`, `call.state`, `call.mute`, `call.scope` `{ scope: "session" | "global", sessionID? }`, `call.stop`, `call.remote.start` and `call.remote.sync` (the app's call), `call.route`, `call.toggle` `{ lang? }` → `{ ok, action: "started" | "stopped", sessionID?, title? }` or `{ error, code }`. Events `call.changed`, `call.shortcut`, `call.session-done`. Daemon routes: `/workbench/voice/call/*`.
+`apex-ui`: `call.status`, `call.start` (with `web: true` it answers `{ ok, url }`, the link of the call page), `call.state`, `call.mute`, `call.scope` `{ scope: "session" | "global", sessionID? }`, `call.stop`, `call.remote.start` and `call.remote.sync` (the app's call), `call.route`, `call.toggle` `{ lang? }` → `{ ok, action: "started" | "stopped", sessionID?, title? }` or `{ error, code }`. Events `call.changed`, `call.shortcut`, `call.session-done`. Daemon routes: `/workbench/voice/call/*`.
 
 ## Recall embeddings
 

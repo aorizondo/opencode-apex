@@ -74,7 +74,7 @@ function working(helper: { written: string[]; emit: (event: Record<string, unkno
 }
 
 interface FakeServer { key: string; name: string; state: string; isLocal: boolean; apex: boolean; url?: string; current?: boolean; id?: string; host?: string }
-function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeServer[]; route?: Record<string, unknown>; confirm?: boolean; greeting?: boolean; remote?: Record<string, unknown>; state?: () => Record<string, unknown>; files?: Map<string, string>; helper?: { written: string[]; emit: (event: Record<string, unknown>) => void }; writeOk?: boolean; crossServer?: Record<string, boolean>; locale?: string; current?: string; mode?: string; sync?: () => Record<string, unknown> } = {}) {
+function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeServer[]; route?: Record<string, unknown>; confirm?: boolean; greeting?: boolean; remote?: Record<string, unknown>; state?: () => Record<string, unknown>; files?: Map<string, string>; helper?: { written: string[]; emit: (event: Record<string, unknown>) => void }; writeOk?: boolean; crossServer?: Record<string, boolean>; locale?: string; current?: string; mode?: string; sync?: () => Record<string, unknown>; platform?: string; status?: Record<string, unknown>; start?: Record<string, unknown> } = {}) {
   const servers: FakeServer[] = over.servers ?? [
     { key: "local", name: "Mi PC", state: "ready", isLocal: true, apex: true },
     { key: "http://workshop:4096", name: "workshop", state: "ready", isLocal: false, apex: true },
@@ -88,6 +88,7 @@ function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeSer
   const events: Record<string, ReturnType<typeof signal<[{ data: unknown; serverId: string; type: string }]>>> = {}
   const rpcs: Array<{ server?: string; method: string; input: unknown }> = []
   const toasts: string[] = []
+  const opened: string[] = []
   const slots: Array<{ id: string; at: string; render: (view: unknown, props: Record<string, unknown>) => unknown }> = []
   const started: Array<{ program: string; args: string[]; stdin: string }> = []
   const files = over.files ?? new Map<string, string>()
@@ -97,7 +98,8 @@ function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeSer
       const key = options?.server ?? current
       const s = servers.find((x) => x.key === key) ?? (over.hidden?.includes(key ?? "") ? { apex: true } : undefined)
       if (!s || !s.apex) return { ok: false, status: 404, text: "" }
-      if (method === "call.status") return { ok: true, status: 200, text: "", json: { output: { enabled: true, available: true, name: "Fake", protocol: "openai-realtime", mode: over.mode ?? "butler", ...(s && "id" in s && s.id ? { server: s.id } : {}), ...(s && "host" in s && s.host ? { host: s.host } : {}), desktop: true, confirm: over.confirm === true, greeting: over.greeting !== false, ...(over.crossServer?.[key ?? ""] !== undefined ? { crossServer: over.crossServer[key ?? ""] } : {}) } } }
+      if (method === "call.status") return { ok: true, status: 200, text: "", json: { output: { enabled: true, available: true, name: "Fake", protocol: "openai-realtime", mode: over.mode ?? "butler", ...(s && "id" in s && s.id ? { server: s.id } : {}), ...(s && "host" in s && s.host ? { host: s.host } : {}), desktop: true, confirm: over.confirm === true, greeting: over.greeting !== false, ...(over.crossServer?.[key ?? ""] !== undefined ? { crossServer: over.crossServer[key ?? ""] } : {}), ...over.status } } }
+      if (method === "call.start" && over.start) return { ok: true, status: 200, text: "", json: { output: over.start } }
       if (method === "call.remote.start") return { ok: true, status: 200, text: "", json: { output: over.remote ?? { error: "stop here", code: "off" } } }
       if (method === "call.remote.sync" && over.sync) return { ok: true, status: 200, text: "", json: { output: over.sync() } }
       if (method === "call.state" && over.state) return { ok: true, status: 200, text: "", json: { output: over.state() } }
@@ -111,12 +113,13 @@ function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeSer
     AddSlot: (slot: (typeof slots)[number]) => void slots.push(slot),
     GetService(name: string) {
       switch (name) {
-        case "App": return { Locale: () => over.locale ?? "es", Route: () => route, RouteChanged: routeChanged, LocaleChanged: localeChanged, PluginDataDir: () => "/data", WriteDataFileAsync: async (name: string, text: string) => (over.writeOk === false ? { ok: false, error: "refused" } : (files.set(name, text), { ok: true })), ReadDataFileAsync: async (name: string) => files.get(name) ?? null, ListDataDirAsync: async () => [...files.keys()].map((name) => ({ name, path: name, dir: false })), DeleteDataFileAsync: async (name: string) => files.delete(name) }
+        case "App": return { Platform: over.platform ?? "linux", Locale: () => over.locale ?? "es", Route: () => route, RouteChanged: routeChanged, LocaleChanged: localeChanged, PluginDataDir: () => "/data", WriteDataFileAsync: async (name: string, text: string) => (over.writeOk === false ? { ok: false, error: "refused" } : (files.set(name, text), { ok: true })), ReadDataFileAsync: async (name: string) => files.get(name) ?? null, ListDataDirAsync: async () => [...files.keys()].map((name) => ({ name, path: name, dir: false })), DeleteDataFileAsync: async (name: string) => files.delete(name) }
         case "Server": return Server
         case "Servers": return { List: () => servers, Current: () => current, Endpoint: (k: string) => ({ key: k, url: servers.find((x) => x.key === k)?.url ?? k, sameMachine: k === "local" }), Changed: serversChanged }
         case "Toast": return { Info: (title: string, d?: string) => void toasts.push(`${title}|${d ?? ""}`), Error: () => ({}) }
         case "Process": return { Spawn: (spec: { program: string; args: string[]; stdin: string }) => (started.push(spec), over.helper ? working(over.helper) : { Write: () => false, Kill() {}, Running: () => false, Output: { Connect() {} }, Exited: { Connect(f: (e: unknown) => void) { setTimeout(() => f({ error: "no", timedOut: false, killed: false }), 1) } } }) }
         case "Sessions": return { Get: () => ({ title: "Fix login" }) }
+        case "System": return { OpenExternal: (url: string) => void opened.push(url) }
         case "Secrets": return { Available: () => false }
         default: return {}
       }
@@ -129,6 +132,7 @@ function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeSer
     bridge,
     rpcs,
     toasts,
+    opened,
     started,
     draw,
     setRoute(next: Record<string, unknown>) { route = next; routeChanged.Fire(route) },
@@ -386,6 +390,58 @@ console.log("other servers, with nothing written")
   check("not even when its own server says yes", insists.sessionID === undefined && insists.crossServer === false, insists)
   const allowed = await callTo("workshop", "local", { local: true })
   check("with true in the local apex it does", allowed.sessionID === "ses_1" && allowed.crossServer === true, allowed)
+}
+
+console.log("a call in the browser")
+{
+  const page = { ok: true, url: "http://127.0.0.1:5010/call/TOKEN" }
+  let snapshot: Record<string, unknown> = { phase: "connecting", muted: false, elapsedMs: 0, heard: "", said: "", model: "Fake", stage: "page" }
+  let begun = false
+  const state = () => (begun ? { active: snapshot.phase !== "ended", snapshot, sessionID: "ses_1" } : { active: false, snapshot: null, sessionID: "" })
+  const plain = world({ platform: "web" })
+  await until(() => plain.rpcs.filter((r) => r.method === "call.status").length >= 3)
+  await wait(20)
+  check("in a browser, a server that does not do it offers no call", plain.icon() === null)
+
+  // What the daemon needs for a socket of its own is not needed here: `available` may be false.
+  const w = world({ platform: "web", status: { web: true, available: false }, start: page, state })
+  check("with voice.call.web.enabled there is a button, with no menu", (await until(() => w.icon() !== null)) && w.icon()!.kind === "iconButton", w.icon())
+  begun = true
+  presser(w)()
+  check("it asks for a call of the browser, for the session on screen", await until(() => w.opened.length > 0), w.rpcs.map((r) => r.method))
+  const start = w.rpcs.find((r) => r.method === "call.start")!.input as Record<string, unknown>
+  check("and says so to the server", start.web === true && start.sessionID === "ses_1" && start.directory === "/w" && !w.rpcs.some((r) => r.method === "call.remote.start"), start)
+  check("and opens the page", w.opened.length === 1 && w.opened[0] === page.url)
+  check("the drawer says so, with a button in case the browser blocked it", textOf(w.draw()).includes("Abriendo la página de llamada") && textOf(w.draw()).includes("Abrir la página de llamada"), textOf(w.draw()))
+  ;(find(w.draw(), (n) => n.props.key === "apex-call-page")[0]!.props.onPress as () => void)()
+  check("which opens the same page", w.opened.length === 2 && w.opened[1] === page.url)
+  check("no clock and no mute before it begins", find(w.draw(), (n) => n.props.key === "apex-call-mute").length === 0)
+  snapshot = { ...snapshot, stage: "mic" }
+  check("the page is open: what to do in it, and no button to open it again", (await until(() => textOf(w.draw()).includes("Pulsa Empezar llamada"))) && find(w.draw(), (n) => n.props.key === "apex-call-page").length === 0, textOf(w.draw()))
+  snapshot = { ...snapshot, stage: undefined, phase: "listening", elapsedMs: 1000 }
+  check("then it is a call like any other", (await until(() => textOf(w.draw()).includes("Escuchando"))) && find(w.draw(), (n) => n.props.key === "apex-call-mute").length === 1, textOf(w.draw()))
+  snapshot = { ...snapshot, phase: "ended", error: "x", errorCode: "mic-denied" }
+  check("and why it ended is told in words", await until(() => textOf(w.draw()).includes("El navegador no permitió el micrófono")), textOf(w.draw()))
+
+  const taken = world({ platform: "web", status: { web: true }, start: { error: "x", code: "web-port" } })
+  await until(() => taken.icon() !== null)
+  presser(taken)()
+  check("a port that is taken is said, and nothing is opened", (await until(() => textOf(taken.draw()).includes("voice.call.web.port"))) && taken.opened.length === 0, textOf(taken.draw()))
+
+  begun = false
+  const app = world({ status: { web: true }, start: page, state })
+  await until(() => app.icon() !== null)
+  presser(app)()
+  check("in the app the button calls as before", (await until(() => app.rpcs.some((r) => r.method === "call.remote.start"))) && app.opened.length === 0)
+  const menu = world({ status: { web: true }, start: page, state })
+  await until(() => menu.icon() !== null)
+  ;((menu.icon()!.children as Node[])[1]!.props.onPress as () => void)()
+  ;(find(menu.draw(), (n) => n.props.key === "apex-call-pick-browser")[0]!.props.onPress as () => void)()
+  check("and the menu has the browser too", await until(() => menu.opened[0] === page.url), menu.opened)
+  const none = world()
+  await until(() => none.icon() !== null)
+  ;((none.icon()!.children as Node[])[1]!.props.onPress as () => void)()
+  check("only when the server does it", find(none.draw(), (n) => n.props.key === "apex-call-pick-browser").length === 0)
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)
