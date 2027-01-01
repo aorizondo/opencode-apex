@@ -62,7 +62,7 @@ import { CallbackError, CallbackStore, openStream, receiveCallback, type Callbac
 import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
-import { stopCall } from "./voice.js"
+import { callRoomOpen, keepCallRoom, stopCall } from "./voice.js"
 import { workbenchRoute } from "./routes.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
@@ -399,6 +399,8 @@ function sweep(): void {
     save()
     void syncRoutes()
   }
+  // OpenCode Web with the call in a bar (voice.call.web.url and .port): its port stays open, or is tried again.
+  void keepCallRoom()
   // Mensajes de callbacks sin leer y caducados (7 días por defecto).
   callbacks.sweep(now)
   // Los proxies de credenciales caducados fuera; los vivos mantienen el daemon despierto.
@@ -414,6 +416,7 @@ function sweep(): void {
     registry.panels.length === 0 &&
     !door.running() &&
     callbacks.count() === 0 &&
+    !callRoomOpen() &&
     callbacks.streams() === 0 &&
     credProxies.count() === 0 &&
     credPages.count() === 0 &&
@@ -1218,6 +1221,8 @@ async function main(): Promise<void> {
   })
   if (Object.keys(routeTable()).length > 0) void syncRoutes()
   sweeper = setInterval(sweep, SWEEP_MS)
+  // A daemon that has just been replaced may hold the port for a moment more: the sweep asks again.
+  if (!(await keepCallRoom())) setTimeout(() => void keepCallRoom(), 2_000)
   // The usage store starts on its first /workbench/usage request (usageRoute), never at startup: with the workbench off
   // no rollup runs.
 }

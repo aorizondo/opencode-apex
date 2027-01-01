@@ -32,7 +32,7 @@ const SDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\
 const MODELS = { status: 200, body: { data: { models: [{ provider: "openai", model: "live", name: "Live", engine: "openai-live", transports: ["webrtc"], available: true }] } } }
 const ANSWER = { status: 200, body: { data: { transport: { type: "webrtc", sdp: "v=0 answer" } } } }
 
-function world(over: { config?: Partial<CallConfig>; web?: Obj; session?: { status: number; body: unknown } | null | ((signal?: AbortSignal) => Promise<{ status: number; body: unknown } | null>); limits?: WebCallDeps["limits"] } = {}) {
+function world(over: { config?: Partial<CallConfig>; web?: Obj; session?: { status: number; body: unknown } | null | ((signal?: AbortSignal) => Promise<{ status: number; body: unknown } | null>); limits?: WebCallDeps["limits"]; connectMs?: number } = {}) {
   const clock = { skew: 0 }
   const now = () => Date.now() + clock.skew
   const bodies: Obj[] = []
@@ -45,6 +45,7 @@ function world(over: { config?: Partial<CallConfig>; web?: Obj; session?: { stat
     now,
     tickMs: 20,
     silentMicMs: 300,
+    ...(over.connectMs ? { connectMs: over.connectMs } : {}),
   })
   const ask: AskServer = async (method, _path, body, _timeoutMs, signal) => (method === "GET" ? MODELS : (bodies.push(body as Obj), typeof over.session === "function" ? over.session(signal) : over.session === undefined ? ANSWER : over.session))
   const web = createWebCalls({ manager: () => manager, settings: async () => ({ enabled: true, model: "openai/live", web: { enabled: true, ...over.web } }), now, limits: { tickMs: 10, goneMs: 150, ...over.limits } })
@@ -66,6 +67,7 @@ function page(url: string) {
   let side = ""
   const send = (path: string, body: unknown, extra: Obj = {}) => fetch(url + path, { method: "POST", headers: headers(extra), body: typeof body === "string" ? body : JSON.stringify(body) })
   return {
+    name,
     got,
     send,
     states: () => got.filter((m) => m.t === "state").map((m) => m.s as Obj),
@@ -109,6 +111,56 @@ async function listening(w: ReturnType<typeof world>): Promise<Page> {
   await p.event({ type: "session.started" })
   await until(() => p.states().at(-1)?.phase === "listening")
   return p
+}
+
+console.log("what the page says again")
+{
+  const w = world({ connectMs: 400 })
+  const { url } = await w.begin()
+  const p = page(url)
+  await p.down()
+  await p.offer()
+  // Its first batches never came: neither the microphone nor the start of the session.
+  const started = JSON.stringify({ type: "session.started" })
+  await p.up({ ping: true, mic: true, link: "connected", started })
+  check("the microphone and the start of the session, in any later word of it, are enough", await until(() => p.states().at(-1)?.phase === "listening"), p.states().at(-1))
+  await p.event({ type: "session.input_transcript.delta", delta: "Hola" })
+  await until(() => p.states().at(-1)?.phase === "hearing")
+  await p.up({ ping: true, mic: true, link: "connected", started })
+  await p.event({ type: "session.started" })
+  await wait(50)
+  check("said again, it changes nothing", p.states().at(-1)?.phase === "hearing" && p.states().at(-1)?.heard === "Hola", p.states().at(-1))
+  w.web.close()
+}
+for (const [name, ping, code] of [
+  ["the browser never reached the voice server", { link: "connecting, channel connecting" }, "no-link"],
+  ["connected, and the voice server said nothing", { link: "connected" }, "no-start"],
+  ["the page said nothing at all", undefined, "no-link"],
+] as const) {
+  const w = world({ connectMs: 200 })
+  const { url } = await w.begin()
+  const p = page(url)
+  await p.down()
+  await p.up({ mic: true })
+  await p.offer()
+  if (ping) await p.up({ ping: true, mic: true, ...ping })
+  check(`a call that does not begin says what was missing: ${name}`, (await until(() => p.end() !== undefined)) && p.end()!.errorCode === code && (code !== "no-link" || String(p.end()!.error).includes(ping ? "connecting, channel connecting" : "said nothing")), p.end())
+  w.web.close()
+}
+
+console.log("the window below the bar")
+{
+  const w = world()
+  const p = await listening(w)
+  check("a call in a page of its own: no window is named", !("bar" in (await w.post("state")).snapshot))
+  await p.up({ bar: "wabc123" })
+  check("the room names the one in its frame, and the window hears it", (await w.post("state")).snapshot.bar === "wabc123")
+  await p.up({ bar: "<b>" })
+  check("nothing else passes for a name", !("bar" in (await w.post("state")).snapshot))
+  await p.up({ ping: true, bar: "wabc123" })
+  p.cut()
+  check("the page is gone: at once no longer, before the call ends", (await until(() => w.web.bar() === "", 140)) && (await w.post("state")).snapshot.phase !== "ended" && w.web.busy())
+  w.web.close()
 }
 
 console.log("the link")
@@ -478,6 +530,8 @@ console.log("the small window of the page")
   check("the page cannot end its call any more", w.web.busy() && p.end() === undefined)
   p.from("back")
   check("nor take the line back", (await p.down()) === 409 && w.web.busy())
+  const quiet = await fetch(`${url}/down`, { headers: { "x-apex-page": p.name } })
+  check("nor somebody who does not say which side it is", quiet.status === 409 && w.web.busy() && p.end() === undefined, quiet.status)
   p.from("join")
   await p.down()
   void p.up({ mic: true })

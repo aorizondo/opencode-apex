@@ -1,4 +1,4 @@
-/** The page of a voice call in the browser (daemon/call-page.ts), in the language of the call. */
+/** The page of a voice call in the browser (daemon/call-page.ts) and the room (daemon/call-room.ts), in the language of the call. */
 export const EN = {
   title: "Voice call",
   start: "Start call",
@@ -11,6 +11,7 @@ export const EN = {
   movedBack: "The call is on, in its small window. Close this page to go back to OpenCode.",
   windowClosed: "The small window closed before the call connected.",
   windowFailed: "The small window did not open the call. Start it in this page.",
+  windowGone: "The small window closed before the call was in it. Start it in this page.",
   windowHelp: "Keep this window open. You can use OpenCode meanwhile.",
   back: "Go back to the OpenCode tab: the call goes on here. Do not close this page.",
   idle: "Are you there? Nobody has talked for a while.",
@@ -54,7 +55,14 @@ export const EN = {
   longWork: "The call ended to save cost. The work goes on in the session.",
   late: "The call was not started in time.",
   connect: "Could not connect to the voice server.",
+  noLink: "The browser could not reach the voice server.",
+  noStart: "The voice server is connected, but it did not start the call.",
   failed: "The call could not start.",
+  dismiss: "Close",
+  notHere: "The call did not start here.",
+  openPage: "Open the call page",
+  noFrame: "OpenCode did not load in this page.",
+  plain: "Open OpenCode without the call bar",
 }
 
 export const ES: Record<keyof typeof EN, string> = {
@@ -69,6 +77,7 @@ export const ES: Record<keyof typeof EN, string> = {
   movedBack: "La llamada está en marcha, en su ventana pequeña. Cierra esta página para volver a OpenCode.",
   windowClosed: "La ventana pequeña se cerró antes de conectar la llamada.",
   windowFailed: "La ventana pequeña no abrió la llamada. Empiézala en esta página.",
+  windowGone: "La ventana pequeña se cerró antes de abrir la llamada. Empiézala en esta página.",
   windowHelp: "Deja esta ventana abierta. Mientras tanto puedes usar OpenCode.",
   back: "Vuelve a la pestaña de OpenCode: la llamada sigue aquí. No cierres esta página.",
   idle: "¿Sigues ahí? Hace un rato que nadie habla.",
@@ -112,5 +121,12 @@ export const ES: Record<keyof typeof EN, string> = {
   longWork: "La llamada terminó para no gastar. El trabajo sigue en la sesión.",
   late: "La llamada no se empezó a tiempo.",
   connect: "No se pudo conectar con el servidor de voz.",
+  noLink: "El navegador no pudo llegar al servidor de voz.",
+  noStart: "El servidor de voz está conectado, pero no empezó la llamada.",
   failed: "No se pudo iniciar la llamada.",
+  dismiss: "Cerrar",
+  notHere: "La llamada no se abrió aquí.",
+  openPage: "Abrir la página de la llamada",
+  noFrame: "OpenCode no cargó en esta página.",
+  plain: "Abrir OpenCode sin la barra de llamada",
 }
