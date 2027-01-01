@@ -3,6 +3,12 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.14] — 2027-01-01
+
+### Security
+
+- **More ways to print OpenCode's server password now ask first.** When the password is in the environment, apex already asked before `env`, `printenv`, `set`, `export -p`, `declare -p` or a `cat` of `/proc/self/environ`. It now also asks before a bare `export`, `declare` or `typeset`, `ps e`, more readers and copiers (`sed`, `awk`, `xargs -a`, `cp` and others) on the `/proc/<pid>/environ` of any process, also when the process is a variable (`$PPID`), and inline code that takes the whole environment (`node -p process.env`, `print(os.environ)`). One variable, a copy written for a child (`env: process.env`, `{ ...process.env }`) or a plain search for that path (`rg /proc/self/environ src`) does not ask. As before, these checks catch mistakes; they are not a sandbox.
+
 ## [2.5.13] — 2027-01-01
 
 ### Fixed

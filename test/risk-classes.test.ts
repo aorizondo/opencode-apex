@@ -402,6 +402,28 @@ console.log("\n## opencode-api: raw sockets and the whole environment")
   const morePrints = [["export -p"], ["declare -x"], ["declare -p"], ["set"], ["set", "sort"], ["cat /proc/$$/environ"], ["tr '\\0' '\\n' < /proc/self/environ"], ["tr '\\0' '\\n' </proc/$$/environ"], ['tr "\\0" "\\n" < "/proc/1234/environ"'], ["cat /proc/self/environ"], ["cat /proc/1234/environ"], ["sudo cat /proc/self/environ"], ['cat "/proc/self/environ"']]
   check("export -p, declare -x, declare -p, a bare set and reads of a process's environ, under the same condition", morePrints.every((call) => gated(secret, ...call) && !gated(engine, ...call)), morePrints.filter((call) => !gated(secret, ...call) || gated(engine, ...call)))
   check("… not when they name variables, are not reads, or name another file", ["export FOO=1", "export -n FOO", "declare -x FOO=bar", "declare -p FOO", "set -e", "set -euo pipefail", "set +x", "set -- a b", "set -o pipefail", "tr a b < /proc/self/cmdline", "tr a b < notes/environ", "cat /proc/self/cmdline", "ls /proc/self/environ", "echo /proc/self/environ"].every((command) => !gated(secret, command)))
+  const otherPrints = [
+    ["export"], ["declare"], ["typeset"], ["typeset -p"], ["typeset -x"], ["declare -px"], ["declare -xp"], ["export", "sort"],
+    ["cat /proc/$PPID/environ"], ["cat /proc/${PPID}/environ"], ["cat /proc/$pid/environ"], ["cat /proc/*/environ"], ["cat /proc/self/task/12/environ"], ["cat $dir/environ"], ["tr '\\0' '\\n' < /proc/$PPID/environ"], ["tr '\\0' '\\n' < $p/environ"],
+    ["sed 's/x/y/' /proc/self/environ"], ["awk 1 /proc/self/environ"], ["cp /proc/self/environ /tmp/e"], ["dd if=/proc/self/environ of=/tmp/e"], ["base64 /proc/self/environ"], ["sort -z /proc/self/environ"], ["rg -a . /proc/self/environ"], ["cut -c1- /proc/self/environ"],
+    ["python3 -c \"print(open('/proc/self/environ').read())\""], ["python3 - <<'E'\nprint(open('/proc/self/environ').read())\nE"],
+    ["node -p process.env"], ["node -e 'console.log(process.env)'"], ["bun -e 'console.log(JSON.stringify(Bun.env))'"], ["python3 -c 'import os; print(os.environ)'"], ["python3 -c 'import os; print(dict(os.environ))'"], ["python3 -c 'import os; print(os.environ.items())'"], ["ruby -e 'p ENV.to_h'"], ["perl -e 'print %ENV'"], ["php -r 'print_r(getenv());'"],
+    ["python3 -c 'import os; env = os.environ.copy(); print(env); subprocess.run([\"true\"], env=env)'"], ["node -e 'const env = process.env; console.log(env); spawn(\"ls\", { env })'"], ["node -e 'const env = process.env; console.log({ env })'"],
+    ["python3 -c 'import os; env = os.environ.copy(); print(\"env:\", env); subprocess.run(c, env=env)'"],
+    ["grep -iePASS /proc/self/environ"], ["grep /proc/self/environ -e PASS"], ["gawk --source=1 /proc/self/environ"],
+    ["declare -p -x"], ["xargs -0 -L1 -a /proc/self/environ"], ["ps e"], ["ps eww -p 12"], ["ps auxe", "grep opencode"], ["grep -ePASS /proc/self/environ"], ["ruby -e 'p ENV'"], ["python3 -c 'from os import environ; print(dict(environ))'"],
+    ["node -e 'const env = process.env; console.log(env)'"], ["python3 -c 'import os; env = dict(os.environ); print(env)'"], ["node -e 'console.log({...process.env})'"], ["python3 -c 'import os; print({**os.environ})'"],
+  ]
+  check("the other ways to print it: no option, any process, other readers, inline code", otherPrints.every((call) => gated(secret, ...call) && !gated(engine, ...call)), otherPrints.filter((call) => !gated(secret, ...call) || gated(engine, ...call)))
+  const everyday = [
+    "export PATH=/usr/bin:$PATH", "typeset -i count=0", "declare -a list", "declare -A map", "declare -f build", "typeset -p PATH",
+    "cp src/environ /tmp/e", "sed -n 1,5p docs/environ.md", "stat /proc/$PPID/environ", "ls -l /proc/*/environ", "echo 'see /proc/self/environ'", "git commit -m 'read /proc/self/environ less'",
+    "python3 -c 'import os, subprocess; env = os.environ.copy(); print(env[\"HOME\"]); subprocess.run([\"ls\"], env=env)'", "node -e 'spawn(\"ls\", { \"env\": process.env })'", "node -e 'const env = { ...process.env }; console.log(\"start\", 1); spawn(\"ls\", { env })'", "python3 -c 'import os, subprocess; env = os.environ.copy(); print(\"out:\", subprocess.run([\"ls\"], env=env))'",
+    "rg -n /proc/self/environ core/", "grep -rn /proc/self/environ .", "sed -i s,/proc/1/environ,x, a.md", "cat $d/environ.md", "cat $HOME/environ-notes", "ps aux", "ps -ef", "ps -eo pid,args", "ps -p 12 -o etime",
+    "python3 -c 'import os, subprocess; env = os.environ.copy(); env[\"A\"] = \"1\"; subprocess.run([\"ls\"], env=env)'", "node -e 'const env = { ...process.env, A: 1 }; spawn(\"ls\", { env })'", "python3 -c 'from os import environ; print(environ[\"HOME\"])'",
+    "node -p process.env.HOME", "node -e 'console.log(process.env[\"HOME\"])'", "node -e 'run({ env: { ...process.env, A: 1 } })'", "node -e 'spawn(cmd, { env: process.env })'", "bun -e 'console.log(Bun.env.HOME)'", "python3 -c 'import os; print(os.environ[\"HOME\"])'", "python3 -c 'import os; print(os.environ.get(\"HOME\"))'", "python3 -c 'import os; os.environ.setdefault(\"A\", \"1\")'", "python3 -c 'run(cmd, env=dict(os.environ, A=1))'", "python3 -c 'run(cmd, env={**os.environ, \"A\": \"1\"})'", "ruby -e 'p ENV[\"HOME\"]'", "perl -e 'print $ENV{HOME}'", "php -r 'echo getenv(\"HOME\");'",
+  ]
+  check("… and not one variable, a copy handed to a child, or a text that names the file", everyday.every((command) => !gated(secret, command)), everyday.filter((command) => gated(secret, command)))
   const before = [process.env.OPENCODE_PASSWORD, process.env.OPENCODE_SERVER_PASSWORD]
   delete process.env.OPENCODE_PASSWORD
   delete process.env.OPENCODE_SERVER_PASSWORD

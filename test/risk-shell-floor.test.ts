@@ -8,6 +8,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const OLD = await import(`${APEX}/test/fixtures/shell-2.5.5.ts`)
 const NEW = await import(`${APEX}/core/risk-shell.ts`)
 const WORDS = await import(`${APEX}/core/risk-shell-words.ts`)
+const { opencodeRisk } = await import(`${APEX}/core/risk-opencode.ts`)
 
 let passed = 0
 let failed = 0
@@ -114,11 +115,13 @@ console.log("\n## Long texts")
     ["crontab, spaces", ["crontab '' ", " ", "x"]], ["sh -c, spaces", ["sh -c 'a", " ", "b'"]], ["find -exec, spaces", ["find '' -exec a", " ", "b"]], ["find, many -exec and a line end", ["find ", "-exec a ", "\n"]], ["find, lines", ["find ", "-exec a\n", " ;"]],
     ["env =", ["env ", "="]], ["sh sh sh", ["", "sh ", "curl"]], ["sh -s, spaces", ["sh -s --", " ", "\nx\ny"]], ["openers", ["sh ", "$( "]], ["/bin/env", ["", "/bin/env "]], ["git -C", ["", "git -C a "]],
     ["open arithmetic", ["", "$(("]], ["open parentheses", ["", "(("]], ["extglob", ["a ", "x("]], ["documents", ["", "<<a\n"]], ["case", ["", "case a) "]], ["do", ["", "do "]], ["slashes", ["", "/"]], ["su", ["su ", "-c"]], ["quotes", ["", "'\""]],
+    ["/proc/", ["cat ", "/proc/"]], ["< /proc/", ["tr ", "</proc/"]], ["inline code, many", ["", "$(node 1) ", "/proc/"]], ["inline code and /proc/", ["$(node 1) $(node 2) $(node 3) ", "/proc/"]], ["inline code, spaces", ["node -e 'env", " ", "'"]], ["inline code, env =", ["node -e 'env=", " ", "'"]], ["inline code, process.env", ["node -e '", "process.env.", "'"]], ["inline code, env", ["python3 -c '", "env = ", "'"]], ["grep, options", ["grep ", "-e "]], ["ps", ["ps ", "e"]], ["inline code, a kept copy", ["node -e '", "env = process.env; f({ env }); ", "'"]], ["inline code, console", ["node -e 'f({ env })", "console.", "'"]], ["grep, one long option", ["grep -", "a", " x"]],
   ]
   const checks: [string, (text: string) => unknown][] = [
     ["destructive", (text) => NEW.destructivePattern(text)],
     ["download", (text) => NEW.pipedDownload([text, "sh"])],
     ["outbound", (text) => [NEW.publishCommand, NEW.deployCommand, NEW.uploadCommand, NEW.credentialCommand, NEW.messagingCommand].forEach((each) => raises(() => each(text)))],
+    ["opencode", (text) => opencodeRisk("shell", [text], undefined, true, { passwordInEnv: true })],
   ]
   /** The parser keeps its last 16 texts: without this only the first run would measure it. */
   const forget = () => { for (let i = 0; i < 17; i++) WORDS.shellRuns(`forget ${i}`) }
