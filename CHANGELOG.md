@@ -3,6 +3,29 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.8] — 2027-01-01
+
+### Security
+
+- **Approving a `webfetch` GET once no longer covers a POST.** Your "once" on a `webfetch` was remembered for every method to that origin. Now a GET or HEAD covers GET and HEAD, and any other method covers only itself. A grant of yours from before, with no method in it, counts as GET and HEAD. Entries you wrote in `grants.allow` still cover every method.
+- **What the advisor allows is remembered for 24 hours, not 14 days.** The time counts from the first allow and using the grant does not extend it. Advisor grants already stored follow the same limit. When you approve the same thing yourself, the grant becomes yours and lasts `grants.ttlDays`.
+- **A check that fails now asks.** An error while checking a shell command, a path outside the project or an MCP tool left the call allowed. Now it asks. The same holds for file reads and edits, `webfetch` and `artifact_publish` when the class that covers them asks.
+- **Only your own `allow` switches a check off.** An `ask` or `deny` you wrote for a command used to make `swarm.safeDefaults` stand aside, so a repository's `opencode.json` that allowed it let it run unasked. Now it asks.
+- **Destructive commands and piped downloads are seen in more spellings:** quoted or escaped (`"rm" -rf x`, `r\m -rf x`), with git's own options (`git -c k=v push --force`), behind `nice -19`, `env -u A`, `time -p`, `doas`, `pkexec`, `su -c`, `runuser` or `busybox`, with the program in any folder (`/opt/homebrew/bin/rm`), and `curl x | sh -e` or `bash -c "curl x | sh"`. Everything that asked in 2.5.5 still asks. A command longer than 64 KB, or nested beyond reason, asks.
+- **With `advisor.evaluate: "all"`, an advisor allow no longer lifts a deny** of a guard rule or of an agent's lane, and the model is no longer asked about a call that is already denied.
+
+### Added
+
+- **Risk classes.** The calls that `swarm.safeDefaults` made ask are now named classes: `destructive-shell`, `remote-code`, `outside-project`, `mcp-write`, `mcp-unknown`. `risk.classes.<class>` in your global config says who answers each one: `advisor`, `person` or `off`. With `person`, neither the advisor, nor what it allowed before, nor the safe profile of `grants` answers for you: only your own approval of exactly the same request, also when OpenCode or a rule of yours already asked. What the advisor allows in `publish-push`, `deploy`, `upload-exfil`, `credentials` or `external-messaging` is for that one call. A repository cannot change it. The permission prompt and `/apex-guard` name the class. See [risk classes](docs/SWARM.md#risk-classes).
+- **Six more classes in report mode:** `publish-push`, `deploy`, `upload-exfil`, `credentials`, `external-messaging` and `opaque-shell`. They change nothing; `/apex-risk` shows what they would have asked. They start asking only when you set them to `advisor` or `person`. The report keeps no command, path, address or input.
+- **The advisor can leave a decision to you** (`defer`). The prompt appears with the advisor's reason, nothing is cached and no grant is made. It is told to defer messages, publishing and deploys that you did not ask for in the conversation. `/advisor-stats` counts these as "left to you".
+
+### Changed
+
+- **The advisor judges every ask of a risk class**, also for tools missing from `advisor.actions`, so an MCP tool no longer has to be listed by hand. `advisor.actions` still decides about the other asks.
+- **The classes apply to every agent**, not only to the swarm's: also to agents a repository defines, and with `modules.swarm` off. The advisor and the librarian are left out, since apex already denies them everything outside their job; `apex-runner` and `apex-call`, left out before, are now judged too. In sessions with nobody to ask (automations), OpenCode turns an ask into a deny, so an agent outside the swarm can now be denied there. The same goes for programs that call `tools.run` with an agent whose permissions are a blanket allow: an MCP tool that writes, or whose verb is unknown, is now denied unless the advisor allows it. To let one command or tool through, allow it by name in your global `opencode.json`.
+- `/apex-guard` labels these asks `risk <class>: …` instead of `swarm: …`, and the advisor's session rotates once because its instructions changed.
+
 ## [2.5.7] — 2027-01-01
 
 ### Changed
