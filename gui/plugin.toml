@@ -4,7 +4,7 @@
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.5.12"
+version = "2.5.13"
 contract = "1.22"
 entry = "init.ts"
 description = "Settings, plan, machines (experimental), live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"

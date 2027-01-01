@@ -63,6 +63,7 @@ import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
 import { callRoomOpen, keepCallRoom, stopCall } from "./voice.js"
+import { embedRequests } from "./embed.js"
 import { workbenchRoute } from "./routes.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
@@ -417,6 +418,8 @@ function sweep(): void {
     !door.running() &&
     callbacks.count() === 0 &&
     !callRoomOpen() &&
+    // A first embeddings run installs and downloads for minutes, also after its client gave up.
+    embedRequests() === 0 &&
     callbacks.streams() === 0 &&
     credProxies.count() === 0 &&
     credPages.count() === 0 &&
