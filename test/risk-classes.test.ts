@@ -399,9 +399,9 @@ console.log("\n## opencode-api: raw sockets and the whole environment")
   const prints = [["env"], ["printenv"], ["env -0"], ["env", "sort"], ["sudo env"]]
   check("the whole environment, when the server's password is in it", prints.every((call) => gated(secret, ...call)), prints.filter((call) => !gated(secret, ...call)))
   check("… and only then; one variable, or a command with its own, never", prints.every((call) => !gated(engine, ...call)) && !gated(secret, "printenv PATH") && !gated(secret, "env FOO=1 bun test") && !gated(secret, "env -u A bun test"))
-  const morePrints = [["export -p"], ["declare -x"], ["cat /proc/self/environ"], ["cat /proc/1234/environ"], ["sudo cat /proc/self/environ"], ['cat "/proc/self/environ"']]
-  check("export -p, declare -x and reads of a process's environ, under the same condition", morePrints.every((call) => gated(secret, ...call) && !gated(engine, ...call)), morePrints.filter((call) => !gated(secret, ...call) || gated(engine, ...call)))
-  check("… not when they name variables, are not reads, or name another file", ["export FOO=1", "export -n FOO", "declare -x FOO=bar", "declare -p", "cat /proc/self/cmdline", "ls /proc/self/environ", "echo /proc/self/environ"].every((command) => !gated(secret, command)))
+  const morePrints = [["export -p"], ["declare -x"], ["declare -p"], ["set"], ["set", "sort"], ["cat /proc/$$/environ"], ["tr '\\0' '\\n' < /proc/self/environ"], ["tr '\\0' '\\n' </proc/$$/environ"], ['tr "\\0" "\\n" < "/proc/1234/environ"'], ["cat /proc/self/environ"], ["cat /proc/1234/environ"], ["sudo cat /proc/self/environ"], ['cat "/proc/self/environ"']]
+  check("export -p, declare -x, declare -p, a bare set and reads of a process's environ, under the same condition", morePrints.every((call) => gated(secret, ...call) && !gated(engine, ...call)), morePrints.filter((call) => !gated(secret, ...call) || gated(engine, ...call)))
+  check("… not when they name variables, are not reads, or name another file", ["export FOO=1", "export -n FOO", "declare -x FOO=bar", "declare -p FOO", "set -e", "set -euo pipefail", "set +x", "set -- a b", "set -o pipefail", "tr a b < /proc/self/cmdline", "tr a b < notes/environ", "cat /proc/self/cmdline", "ls /proc/self/environ", "echo /proc/self/environ"].every((command) => !gated(secret, command)))
   const before = [process.env.OPENCODE_PASSWORD, process.env.OPENCODE_SERVER_PASSWORD]
   delete process.env.OPENCODE_PASSWORD
   delete process.env.OPENCODE_SERVER_PASSWORD

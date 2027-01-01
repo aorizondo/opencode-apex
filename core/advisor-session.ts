@@ -27,7 +27,7 @@ import { forgetHiddenSession, noteHiddenSessionModel, reconcileToolset, restoreH
 import { pluginLog } from "./plugin-log.js"
 import { userMessageText } from "./message-text.js"
 import { readInbox } from "./inbox.js"
-import { maybeTheirs, whoSaid } from "./person-words.js"
+import { maybeTheirs, wholeMachineBlock, whoSaid } from "./person-words.js"
 import { takePendingQueued } from "./queued-prompts.js"
 import { newestPrompt, typedPredicate } from "./typed-ledger.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
@@ -862,10 +862,10 @@ export async function readConversation(
 
   const isEvent = eventPredicate(registryDirectory())
   const isTyped = typedPredicate(registryDirectory())
-  // Cut short, a message that may be his was not shown whole: its end may say no. One that is machine text by its own marks
-  // (core/person-words.ts) approves nothing in any case, so its ID counts as shown even when cut.
+  // Cut short, a message was not shown whole: its end may say no. Only a text that is one marked block from end to end
+  // (core/person-words.ts) has no room for his words, so it counts as shown even when cut.
   let whole = true
-  let mayBeHis = false
+  let noRoomForHim = false
   const cut = (text: string, max: number): string => {
     const safe = input.redact ? input.redact(text) : text
     if (max !== QUOTED_CLIP && safe.length > max) whole = false
@@ -874,9 +874,9 @@ export async function readConversation(
   const render = (message: UserMessageLike, text: string): string => {
     const event = isEvent(message, text)
     const lines = authoredLines(message, text, event, isTyped(message), cut, input.messageChars ?? CONVERSATION_MSG_CHARS).lines.join("\n")
-    mayBeHis = !event && maybeTheirs(message, text)
+    noRoomForHim = event || (!isTyped(message) && wholeMachineBlock(message, text))
     // A file with no text is a message of his too: the advisor sees that there was one.
-    return lines || (event ? "" : mayBeHis ? "[unmarked] (no text)" : "[event] (no text)")
+    return lines || (event ? "" : maybeTheirs(message, text) ? "[unmarked] (no text)" : "[event] (no text)")
   }
 
   const ordered = messages
@@ -888,7 +888,7 @@ export async function readConversation(
     .map(({ message, text }) => {
       whole = true
       const line = render(message, text)
-      return { id: whole || !mayBeHis ? message.id : undefined, line }
+      return { id: whole || noRoomForHim ? message.id : undefined, line }
     })
     .filter(({ line }) => line.length > 0)
 
@@ -924,7 +924,7 @@ export async function readConversation(
     const line = `${said} (queued)`
     if (queuedSize + line.length + LINE_OVERHEAD > budget) break
     queuedLines.unshift(line)
-    if (messageID !== undefined && (whole || !mayBeHis)) ids.add(messageID)
+    if (messageID !== undefined && (whole || noRoomForHim)) ids.add(messageID)
     queuedSize += line.length + LINE_OVERHEAD
   }
 

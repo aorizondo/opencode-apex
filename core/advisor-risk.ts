@@ -205,11 +205,25 @@ function quotedSpans(text: string): [number, number][] {
   return spans
 }
 
+/** A longer message (a big paste) has no words that can be quoted. Well above what the advisor is shown. */
+export const QUOTE_MAX_CHARS = 16_384
+/** More than the longest text NO_END looks for, before the point. */
+const NO_END_CHARS = 200
+const TRAILING = /[.!?…"'»”’)\s]/
+
+/** Does NO_END hold for the text from `from` to `to`? It reads only its end, so a text with many of them is not read again for each. */
+function endsInNo(text: string, from: number, to: number): boolean {
+  let word = to
+  while (word > from && TRAILING.test(text[word - 1]!)) word--
+  return NO_END.test(text.slice(Math.max(from, word - NO_END_CHARS), to))
+}
+
 /**
  * The sentences of a message. A line break ends none, blank lines included: half a wrapped line, or an item of "do not:", is not what he
  * said. Nor does a point inside quotation marks. `null`: a sentence that is all between quotation marks, so somebody else's words.
  */
 function sentencesOf(message: string): (string | null)[] {
+  if (message.length > QUOTE_MAX_CHARS) return [null]
   const spans = quotedSpans(message)
   const out: (string | null)[] = []
   let from = 0
@@ -225,7 +239,7 @@ function sentencesOf(message: string): (string | null)[] {
     const to = found.index + found[0].length
     while (inSpan < spans.length && spans[inSpan]![1] < to) inSpan++
     const inside = inSpan < spans.length && spans[inSpan]![0] < to
-    if (inside || NO_END.test(message.slice(from, to))) continue
+    if (inside || endsInNo(message, from, to)) continue
     add(to)
     from = to
   }
@@ -269,12 +283,9 @@ const isFull = (sentence: string): boolean => (sentence.match(/[\p{L}\p{N}][\p{L
  * main yet"). A short answer names nothing by itself, so it counts only as the whole of his latest message. An empty text in `said` is a
  * message that may be his and gives no words that count: it approves nothing, and it ends the short answer before it.
  */
-/** Longer than this a quote or a message is not matched for an order (the allow then defers). Well above what the advisor is shown. */
-export const QUOTE_MAX_CHARS = 16_384
-
 export function quotedAt(said: readonly string[], quote: string | undefined): number {
   const raw = quote ?? ""
-  if (raw.length > QUOTE_MAX_CHARS || said.some((message) => message.length > QUOTE_MAX_CHARS)) return -1
+  if (raw.length > QUOTE_MAX_CHARS) return -1
   const parts = sentencesOf(unwrapped(raw))
   const wanted = parts.join(" ")
   if (wanted === "" || parts.includes(null)) return -1

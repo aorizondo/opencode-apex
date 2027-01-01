@@ -122,6 +122,23 @@ export function maybeTheirs(message: { readonly metadata?: unknown }, text: stri
   return parts.length === 0 || parts.some((part) => part.who !== "other" || part.quoted === true)
 }
 
+/** The tags of MACHINE_TEXT, one of them around the whole text. */
+const MARKED_BLOCK = /^<(system-reminder|pty[_-]\w+|ultrawork-mode|auto-slash-command|omo[_-]bridge|available-skills|skill-evaluation-required)(?:\s[^<>]*)?>/i
+
+/**
+ * Is the whole text one block that a program marked, with no room for a word of his? Its first closing tag must be the last thing in it. A
+ * bracket mark (`[search-mode]`) or an unknown metadata key does not say where the program's text ends: some plugins put theirs in front of
+ * what he typed. Nor when the box held something else (`displayText`, `comments`).
+ */
+export function wholeMachineBlock(message: { readonly metadata?: unknown }, text: string): boolean {
+  const meta = isRecord(message.metadata) ? message.metadata : {}
+  if (meta.displayText !== undefined || meta.comments !== undefined) return false
+  const block = text.trim().toLowerCase()
+  const tag = MARKED_BLOCK.exec(block)?.[1]
+  if (tag === undefined || !block.endsWith(`</${tag}>`)) return false
+  return block.indexOf(`</${tag}`) === block.length - tag.length - 3
+}
+
 /** Splits a user message into stretches, in order. `message` needs only its `metadata`. `typedByPerson`: the ledger says that he typed it. */
 export function whoSaid(message: { readonly metadata?: unknown }, text: string, typedByPerson = false): Said[] {
   if (unknownMetaKeys(message.metadata).length > 0 || MACHINE_TEXT.test(text)) return joined([other(text)])
