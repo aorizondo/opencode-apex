@@ -207,7 +207,7 @@ const CODE_PRINTS_ENV = /\b(?:console\.\w+|print|stringify|dumps)\(\s?\{\s?(?:\.
 const KEEPS_ENV = /\benv\s?=\s?(?:dict\()?(?:os\.environ|process\.env)\b/g
 const HANDS_ENV = /\benv\s?[=:]\s?env\b|[,{]\s?env\s?[,}]/
 /** … unless the code prints that copy too. */
-const PRINTS_KEPT = /\b(?:console\.\w+|p?print|stringify|dumps)\(\s?(?:dict\(|\{\s?)?env\b(?!\s*[[.:])/
+const PRINTS_KEPT = /\b(?:console\.\w+|p?print|stringify|dumps)\((?:[^()]{0,80},)?\s?(?:dict\(|\{\s?)?env\b(?!\s*[[.:=])/
 
 /** Does code written in the command itself take the whole environment, or read a process's file of it? */
 const codeTakesEnv = (command: string): boolean => {
