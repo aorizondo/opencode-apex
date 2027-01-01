@@ -3,6 +3,25 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **OpenCode Web with the voice call in a bar**, at `/room` under `voice.call.web.url` (for example `https://code.example.com/apex-call/room`), when that address and `voice.call.web.port` are set. The call button makes the call in the bar: no tab, no small window, and the call goes on while you change session or OpenCode reloads inside the page. Mute, hang up and "Keep the call" are then only in the bar, and the drawer keeps what is said. If the bar cannot make the call, it opens its tab as before. An optional rule for Caddy or Traefik makes the usual address open it, with plain OpenCode as the fallback when the daemon is down; the rule was not run in a real Caddy or Traefik. Not checked in Safari, Firefox or on a real phone. See [the docs](docs/WORKBENCH.md#opencode-web-with-the-call-in-a-bar).
+
+### Changed
+
+- **With `voice.call.web.url` and `.port` set, the daemon starts with apex and its port is open from then on**, not from the first call. Until there is a call it serves only the page with the bar, which has no secret.
+- When the small window of a call closes before the call is in it, the page offers **Start call** again. Before, the call ended.
+
+### Fixed
+
+- **The call button was missing on phones and tablets.** OpenCode Web has no composer toolbar on a touch screen, so the button now has a row above the composer there.
+- A call that had been connecting for long said "The call was cut" in its page even when it connected afterwards. The page now follows it.
+- **A call in the browser no longer waits for ever on "Connecting…" because one message was lost.** The page repeats what the call needs to begin until it has begun, and what the daemon refused or did not answer is sent again. A call that still does not begin in 20 seconds says what was missing: the connection to the voice server, or its word that the call started.
+- **Updating apex no longer cuts a voice call.** A newer apex used to replace the running daemon at once, also in the middle of a call of another OpenCode window; now it waits for the call to end.
+- While one page holds a call, a request that does not say which page it comes from can no longer take the line.
+
 ## [2.5.8] — 2027-01-01
 
 ### Security

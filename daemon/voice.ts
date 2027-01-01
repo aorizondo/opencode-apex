@@ -58,16 +58,24 @@ const callManager = (): CallManager =>
   (liveCall ??= createCallManager({ config: serverCallConfig, record: recordVocabulary, warn: (text) => void process.stderr.write(`${text}\n`), resolve: (ref) => resolveCallTarget(ref), audio: pulseAudio, socket: liveSocket, now: Date.now }))
 
 let liveWeb: WebCalls | undefined
-/** The calls whose microphone is a page in a browser (daemon/call-web.ts). Nothing listens until the first one. */
+/** The calls whose microphone is a page in a browser (daemon/call-web.ts). Nothing listens until the first one, or the room. */
 const webCalls = (): WebCalls =>
   (liveWeb ??= createWebCalls({
     manager: callManager,
     settings: async () => {
       const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
       const { call } = config.voice
-      return { enabled: config.voice.enabled && call.enabled, model: call.model, web: call.web }
+      return { enabled: config.workbench.enabled && config.voice.enabled && call.enabled, model: call.model, web: call.web }
     },
   }))
+
+/** The room of the calls (daemon/call-room.ts) is served: the daemon has something to keep. */
+let room = false
+/** Opens the room's port when the settings ask for it (`keepRoom` in daemon/call-web.ts). The daemon asks at its start and while it lives; one daemon per person, so nobody else wants the port. */
+export async function keepCallRoom(): Promise<boolean> {
+  return (room = await webCalls().keepRoom().catch(() => false))
+}
+export const callRoomOpen = (): boolean => room
 
 /** Hangs up the call, if one runs (the daemon's shutdown and 'exit' handler call it). */
 export function stopCall(): void {
@@ -109,6 +117,8 @@ async function callRoute(call: CallManager, web: WebCalls | undefined, action: s
         const context = contextOf(body.context)
         return { status: 200, body: await (web ?? webCalls()).begin({ lang: typeof body.lang === "string" ? body.lang : "en", ...(context ? { context } : {}), ask: askServer(server, typeof body.directory === "string" ? body.directory : "") }) }
       }
+      case "room":
+        return { status: 200, body: { ok: await keepCallRoom() } }
       case "start":
         if (web?.busy()) return fail("in-call", "A call is already running.")
         web?.clear()
@@ -120,8 +130,11 @@ async function callRoute(call: CallManager, web: WebCalls | undefined, action: s
         return { status: 200, body: { ok: call.mute(body.muted === true) } }
       case "keep":
         return { status: 200, body: { ok: call.keep() } }
-      case "state":
-        return { status: 200, body: web?.pending() ?? call.state() }
+      case "state": {
+        const reply = web?.pending() ?? call.state()
+        const bar = web?.bar() ?? ""
+        return { status: 200, body: bar !== "" && reply.snapshot && reply.snapshot.phase !== "ended" ? { ...reply, snapshot: { ...reply.snapshot, bar } } : reply }
+      }
       case "result": {
         const id = typeof body.id === "string" ? body.id : ""
         const text = typeof body.text === "string" ? body.text.slice(0, 4000) : ""

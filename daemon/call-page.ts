@@ -9,6 +9,7 @@
  *     opener to focus, and a page cannot pick another tab. Without that window (blocked, or a phone) the call stays in the page.
  *   - It may be served under the same origin as OpenCode's web UI (a reverse proxy), so it never touches storage or cookies.
  *   - Every text of the call is drawn with textContent.
+ *   - The same script makes the call in the bar of the room page (daemon/call-room.ts): it is a function that takes the room, or null here.
  *
  * The script is a String.raw template of this file: no backtick and no `${` inside it.
  */
@@ -65,47 +66,55 @@ button[aria-pressed=true]{border-color:var(--you);color:var(--you)}
 @media (prefers-reduced-motion:no-preference){.line i{transition:transform .1s linear}}
 `
 
-const SCRIPT = String.raw`
-(function () {
+/**
+ * The call, as a function of the page that makes it. `ROOM` is null in the page of a link; in the bar of the room page (daemon/call-room.ts) it says
+ * where the link is and where to draw, and hears how the call goes. There the call starts by itself, and there is no small nor floating window.
+ */
+const CALL = String.raw`function (ROOM) {
   'use strict';
   var T = __TEXTS__;
   var LANG = __LANG__;
-  var NONCE = document.currentScript.nonce;
+  var NONCE = ROOM ? '' : document.currentScript.nonce;
   var CHANNEL = 4;
   var BARS = 32;
 
   var WINDOW = 'apex-call-';
-  var given = (/^apex-call-([0-9a-f]{48})$/.exec(window.name || '') || [])[1];
+  var given = ROOM ? undefined : (/^apex-call-([0-9a-f]{48})$/.exec(window.name || '') || [])[1];
   if (given) { window.name = ''; document.documentElement.className = 'float own'; }
 
   // ---- The link to whoever holds the call -------------------------------------------------------------------------
 
   /** HTTP and SSE to the daemon, under the address of this page. A page has one random name for its whole life: the call admits only one. */
   function httpHost() {
-    var base = location.pathname.replace(/\/+$/, '');
+    var base = ROOM ? ROOM.base : location.pathname.replace(/\/+$/, '');
     // The small window goes on with the name of the page that opened it.
     var name = given || Array.from(crypto.getRandomValues(new Uint8Array(24)), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
-    var last = 0, batch = 0, queue = [], busy = false, over = false, link = 0, waits = false;
+    var last = 0, batch = 0, queue = [], busy = false, over = false, link = 0, waits = false, most = 32;
 
-    function post(path, body, keep) {
-      return fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-apex-page': name }, body: JSON.stringify(body), keepalive: keep === true, credentials: 'omit', cache: 'no-store' });
+    function post(path, body, keep, signal) {
+      return fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-apex-page': name }, body: JSON.stringify(body), keepalive: keep === true, credentials: 'omit', cache: 'no-store', signal: signal });
     }
+    /** Sent until the daemon says it has it: a call waits for some of these for ever. A batch goes with its number, so the daemon takes it once. */
     function pump() {
       if (busy || over || queue.length === 0) return;
       busy = true;
-      var parts = queue.splice(0, 32);
+      var parts = queue.splice(0, most), pause = 300;
       var body = { n: ++batch, parts: parts };
-      (function again(left) {
-        post('/up', body).then(function (res) {
-          if (res.status === 429 || res.status >= 500) throw new Error('later');
+      (function again() {
+        // A request nobody answers must not hold the rest back.
+        post('/up', body, false, window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined).then(function (res) {
+          // Refused for what it says, or for its size: the parts go one by one, and only the bad one is given up.
+          if (res.status === 400 || res.status === 413 || res.status === 415) {
+            if (parts.length > 1) { queue = parts.concat(queue); most = 1; }
+          } else if (!res.ok) throw new Error('later');
           busy = false;
           pump();
         }).catch(function () {
-          // The same number: the daemon takes a batch once.
-          if (left > 0 && !over) return setTimeout(again, 400, left - 1);
-          busy = false;
+          busy = !over;
+          if (!over) setTimeout(again, pause);
+          pause = Math.min(2000, pause * 1.5);
         });
-      })(8);
+      })();
     }
     return {
       name: name,
@@ -151,13 +160,16 @@ const SCRIPT = String.raw`
       offer: function (sdp) {
         return post('/offer', { sdp: sdp }).then(function (res) { return res.json(); });
       },
-      send: function (part) { queue.push(part); setTimeout(pump, 0); },
+      send: function (part) {
+        // Only the last word on how things are.
+        if (part.ping) queue = queue.filter(function (one) { return !one.ping; });
+        queue.push(part);
+        setTimeout(pump, 0);
+      },
       /** The page is going away: sent even while it closes. */
       leave: function () { if (!over) { over = true; post('/up', { n: ++batch, parts: queue.splice(0, 31).concat([{ bye: true }]) }, true).catch(function () {}); } },
       /** The small window takes over: what comes is still read, and a link that ends (the window has it) is not opened again. */
       wait: function () { waits = true; },
-      /** The window closed before it came: the call is over, unless the window did come after all (the daemon knows). */
-      release: function () { over = true; post('/up', { bye: true }, true).catch(function () {}); },
       stop: function () { over = true; }
     };
   }
@@ -182,11 +194,11 @@ const SCRIPT = String.raw`
     return el;
   }
   function createView(doc, floating) {
-    var page = make(doc, 'main', 'page', doc.body);
+    var page = ROOM ? make(doc, 'div', 'page', ROOM.mount) : make(doc, 'main', 'page', doc.body);
     var card = make(doc, 'section', 'call', page);
     card.setAttribute('aria-label', T.title);
     var top = make(doc, 'div', 'top', card);
-    var title = make(doc, floating ? 'p' : 'h1', 'state', top);
+    var title = make(doc, floating || ROOM ? 'p' : 'h1', 'state', top);
     title.setAttribute('role', 'status');
     var time = make(doc, 'span', 'time', top);
     var notice = make(doc, 'div', 'notice', card);
@@ -214,15 +226,17 @@ const SCRIPT = String.raw`
     var said = make(doc, 'dd', '', voiceBox);
     var help = make(doc, 'p', 'help', card);
     var keys = make(doc, 'div', 'keys', card);
-    var go = floating ? null : button(doc, 'go', keys, T.start, startCall);
+    var go = floating || ROOM ? null : button(doc, 'go', keys, T.start, startCall);
     var sound = button(doc, 'go', keys, T.sound, turnOnSound);
     var mute = button(doc, '', keys, T.mute, toggleMute);
     var end = button(doc, 'end', keys, T.hangUp, hangUp);
-    var pip = floating ? null : button(doc, '', keys, given ? T.keepTop : T.floating, openFloating);
+    var shut = ROOM ? button(doc, '', keys, T.dismiss, ROOM.clear) : null;
+    var pip = floating || ROOM ? null : button(doc, '', keys, given ? T.keepTop : T.floating, openFloating);
     if (go) go.id = 'start';
     mute.id = 'mute';
     end.id = 'end';
     title.id = 'state';
+    if (shut) shut.id = 'dismiss';
     return {
       draw: function () {
         var live = state.view === 'live', over = state.view === 'ended' || state.view === 'invalid';
@@ -230,7 +244,7 @@ const SCRIPT = String.raw`
           : state.view === 'moved' ? T.moved : state.view === 'ready' ? T.title : state.view === 'asking' ? T.asking : state.view === 'joining' ? T.connecting : state.view === 'invalid' ? T.invalid : state.view === 'ended' ? T.ended : T.opening;
         if (title.textContent !== name) title.textContent = name;
         title.classList.toggle('bad', state.view === 'ended' && state.error !== '');
-        var text = state.view === 'ready' ? state.stay + T.startHelp + ' ' + (canMove() ? T.opensWindow : T.stay + (canFloat() ? ' ' + T.floats : '')) : state.view === 'moved' ? state.moved : live ? (given ? T.windowHelp : T.back) : state.view === 'invalid' ? T.invalidHelp : state.view === 'ended' ? (state.error !== '' ? state.error + ' ' + T.again : T.close) : '';
+        var text = state.view === 'ready' ? state.stay + T.startHelp + ' ' + (canMove() ? T.opensWindow : T.stay + (canFloat() ? ' ' + T.floats : '')) : state.view === 'moved' ? state.moved : live ? (ROOM ? '' : given ? T.windowHelp : T.back) : state.view === 'invalid' ? T.invalidHelp : state.view === 'ended' ? (state.error !== '' ? state.error + ' ' + T.again : ROOM ? '' : T.close) : '';
         if (help.textContent !== text) help.textContent = text;
         help.hidden = text === '';
         help.classList.toggle('why', over && state.error !== '');
@@ -258,6 +272,7 @@ const SCRIPT = String.raw`
         mute.textContent = state.muted ? T.unmute : T.mute;
         mute.setAttribute('aria-pressed', String(state.muted));
         end.hidden = !(live || state.view === 'joining' || state.view === 'asking');
+        if (shut) shut.hidden = !over;
         if (pip) pip.hidden = !live || !canFloat() || floatingWindow !== null;
       },
       level: function () {
@@ -277,14 +292,16 @@ const SCRIPT = String.raw`
   function draw() {
     views.forEach(function (view) { view.draw(); });
     // The name of the tab says it too, when something else is in front.
-    document.title = state.view === 'live' && state.idle ? '(!) ' + T.idleTitle : T.title;
+    var warning = state.view === 'live' && state.idle ? '(!) ' + T.idleTitle : '';
+    if (ROOM) ROOM.title(warning);
+    else document.title = warning || T.title;
   }
   function set(next) { Object.assign(state, next); draw(); }
 
   // ---- The floating window ------------------------------------------------------------------------------------------
 
   var floatingWindow = null;
-  function canFloat() { return 'documentPictureInPicture' in window; }
+  function canFloat() { return !ROOM && 'documentPictureInPicture' in window; }
   function openFloating() {
     if (!canFloat() || floatingWindow !== null) return Promise.resolve();
     return window.documentPictureInPicture.requestWindow({ width: 340, height: 260 }).then(function (win) {
@@ -313,13 +330,13 @@ const SCRIPT = String.raw`
   }
   function closeFloating() { if (floatingWindow) floatingWindow.close(); }
   // Browsers that support it open the window by themselves when the person goes to another tab during the call.
-  try { navigator.mediaSession.setActionHandler('enterpictureinpicture', function () { if (state.view === 'live') openFloating(); }); } catch (e) { /* not in this browser */ }
+  if (!ROOM) try { navigator.mediaSession.setActionHandler('enterpictureinpicture', function () { if (state.view === 'live') openFloating(); }); } catch (e) { /* not in this browser */ }
 
   // ---- The small window of the call, so that this page can close and leave OpenCode in front -------------------------
 
   function media(query) { return window.matchMedia('(' + query + ')').matches; }
   /** Not on a phone: there a window is one more tab, in front of OpenCode. A phone is touched first, even when it also has a pen. */
-  function canMove() { return !given && state.stay === '' && typeof window.open === 'function' && !!window.matchMedia && !media('pointer: coarse') && (media('any-pointer: fine') || !media('any-pointer: coarse')); }
+  function canMove() { return !ROOM && !given && state.stay === '' && typeof window.open === 'function' && !!window.matchMedia && !media('pointer: coarse') && (media('any-pointer: fine') || !media('any-pointer: coarse')); }
   /** What this page does with the end of a call it handed to its window. Null: the call is this page's. */
   var away = null;
   /** Looks at the window every half second: this many looks without a word and it did not come (8 s), or it crashed after it came (10 s). */
@@ -333,23 +350,32 @@ const SCRIPT = String.raw`
     finished = true;
     host.wait();
     set({ view: 'moved', moved: T.movedHelp });
-    var looks = 0, came = false, live = false, asking = false;
-    var watch = setInterval(function () {
-      if (asking) return;
-      looks++;
-      if (win.closed) {
-        if (!live) host.release();
-        away(live ? '' : T.windowClosed);
-      } else if (!came && looks >= NEVER_CAME) takeBack();
-      else if (came && !live && looks >= WENT_SILENT) away(T.cut);
-    }, 500);
-    away = function (error) {
+    var looks = 0, came = false, live = false, asking = false, silent = false, watch = 0;
+    watchWindow();
+    function watchWindow() {
+      away = over;
+      watch = setInterval(function () {
+        if (asking) return;
+        looks++;
+        if (win.closed) {
+          // Closed without a word (a blocker of windows does that): the call is offered here. One that had come said goodbye by itself.
+          if (!came) return takeBack(T.windowGone);
+          away(live ? '' : T.windowClosed);
+        } else if (!came && looks >= NEVER_CAME) takeBack(T.windowFailed);
+        else if (came && !live && looks >= WENT_SILENT) {
+          // It may only be slow (a computer that slept): what it says later still counts.
+          away(T.cut);
+          silent = true;
+        }
+      }, 500);
+    }
+    function over(error) {
       clearInterval(watch);
       away = null;
       set({ view: 'ended', error: error });
-    };
+    }
     /** An error page, or nothing: the call is offered here, if the window does not come at this very moment. */
-    function takeBack() {
+    function takeBack(why) {
       asking = true;
       host.connect(onMessage, function () {
         if (!finished) return gone();
@@ -363,11 +389,17 @@ const SCRIPT = String.raw`
         away = null;
         finished = false;
         try { win.close(); } catch (e) { /* not ours any more */ }
-        set({ view: 'ready', stay: T.windowFailed + ' ' });
+        set({ view: 'ready', stay: why + ' ' });
       });
     }
     window.addEventListener('message', function (event) {
-      if (event.source !== win || event.origin !== location.origin || !away) return;
+      if (event.source !== win || event.origin !== location.origin) return;
+      if (silent && (event.data === 'here' || event.data === 'live')) {
+        silent = false;
+        set({ view: 'moved', moved: T.movedHelp, error: '' });
+        watchWindow();
+      }
+      if (!away) return;
       came = true;
       looks = 0;
       if (event.data === 'live') {
@@ -382,8 +414,12 @@ const SCRIPT = String.raw`
   // ---- The call -----------------------------------------------------------------------------------------------------
 
   var host = httpHost();
+  /** What this call hears of the page. The room makes one call after another: each one leaves nothing behind. */
+  var ears = [];
+  function hear(target, name, f) { target.addEventListener(name, f); ears.push([target, name, f]); }
+  function unhear() { ears.splice(0).forEach(function (ear) { ear[0].removeEventListener(ear[1], ear[2]); }); }
   var pc = null, channel = null, mic = null, context = null, micMeter = null, voiceMeter = null, player = null;
-  var waiting = [], timer = 0, spoke = false, quietAt = 0, micLive = null, pinged = 0, renewing = false, toned = false, told = false, sounding = 0, warned = 0, finished = false, mutes = 0;
+  var waiting = [], timer = 0, spoke = false, quietAt = 0, micLive = null, pinged = 0, renewing = false, toned = false, told = false, started = '', begun = false, sounding = 0, warned = 0, finished = false, mutes = 0;
 
   function startCall() {
     if (state.view !== 'ready') return;
@@ -416,7 +452,12 @@ const SCRIPT = String.raw`
   function join() {
     pc = new RTCPeerConnection();
     channel = pc.createDataChannel('oai-events', { negotiated: true, id: CHANNEL, ordered: true });
-    channel.onmessage = function (event) { if (typeof event.data === 'string') host.send({ event: event.data }); };
+    channel.onmessage = function (event) {
+      if (typeof event.data !== 'string') return;
+      // The voice server says this once, and without it there is no call: it is said again until the call has begun.
+      if (started === '' && /"type"\s*:\s*"session\.started"/.test(event.data)) started = event.data;
+      host.send({ event: event.data });
+    };
     channel.onopen = function () { waiting.splice(0).forEach(function (text) { channel.send(text); }); };
     channel.onclose = lost;
     pc.onconnectionstatechange = function () {
@@ -481,7 +522,7 @@ const SCRIPT = String.raw`
     }).catch(function () { /* the old one is shown as silent */ }).then(function () { renewing = false; });
   }
   var changing = 0;
-  if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', function () { clearTimeout(changing); changing = setTimeout(renewMic, 500); });
+  if (navigator.mediaDevices) hear(navigator.mediaDevices, 'devicechange', function () { clearTimeout(changing); changing = setTimeout(renewMic, 500); });
 
   function meter(stream) {
     if (!context) return null;
@@ -506,8 +547,18 @@ const SCRIPT = String.raw`
     if (levels.length > BARS) levels.shift();
     var live = track.readyState === 'live' && !track.muted;
     if (live !== micLive) { micLive = live; host.send({ mic: live }); }
-    if (now - pinged > 5000) { pinged = now; host.send({ ping: true }); }
+    if (now - pinged > (begun ? 5000 : 1000)) { pinged = now; ping(live); }
     views.forEach(function (view) { view.level(); });
+  }
+  /** How things are, all of it every time: what was lost on the way is in the next one. The daemon takes it any number of times. */
+  function ping(live) {
+    var all = { ping: true, mic: live };
+    if (ROOM) all.bar = ROOM.window();
+    if (!begun) {
+      all.link = pc.connectionState + (channel.readyState === 'open' ? '' : ', channel ' + channel.readyState);
+      if (started !== '') all.started = started;
+    }
+    host.send(all);
   }
   /** Notes one after the other, each long seconds. */
   function play(notes, long, loud) {
@@ -560,7 +611,7 @@ const SCRIPT = String.raw`
     setTimeout(function () { finish(''); }, 1500);
   }
   function reason(end) {
-    var known = { busy: T.busy, closed: T.cut, silence: T.silence, 'long-work': T.longWork, 'page-timeout': T.late, 'mic-denied': T.micDenied, 'no-mic': T.noMic, 'mic-busy': T.micBusy, connect: T.connect, 'page-closed': T.cut, abandoned: T.cut, rtc: T.failed };
+    var known = { busy: T.busy, closed: T.cut, silence: T.silence, 'long-work': T.longWork, 'page-timeout': T.late, 'mic-denied': T.micDenied, 'no-mic': T.noMic, 'mic-busy': T.micBusy, connect: T.connect, 'no-link': T.noLink, 'no-start': T.noStart, 'page-closed': T.cut, abandoned: T.cut, rtc: T.failed };
     var code = end.code || end.errorCode, text = end.error;
     return known[code] || (typeof text === 'string' && text !== '' ? text : code ? T.failed : '');
   }
@@ -569,6 +620,7 @@ const SCRIPT = String.raw`
     finished = true;
     clearInterval(timer);
     set({ view: 'ended', error: error });
+    if (ROOM) ROOM.over(error);
     tell({ over: error });
     if (mic) stopTracks(mic);
     // What is on its way out (session.close, the reason of a failure) has a moment to leave.
@@ -576,10 +628,11 @@ const SCRIPT = String.raw`
       if (pc) pc.close();
       if (context) context.close().catch(function () {});
       host.stop();
+      unhear();
       // With a reason to read, it stays until the person closes it.
       if (error === '') closeFloating();
       // Only a window that was opened by a page can close itself; otherwise it says that it is over.
-      if (error === '') window.close();
+      if (error === '' && !ROOM) window.close();
     }, 700);
   }
 
@@ -594,6 +647,7 @@ const SCRIPT = String.raw`
     if (message.t !== 'state' && message.t !== 'end') return;
     var s = message.s || {};
     if (message.t === 'end') return finish(reason(s));
+    if (s.phase !== 'connecting' && s.phase !== undefined) begun = true;
     if (s.phase === 'listening') tone();
     // A state from before the call took the last press here still has the old value: it must not open the microphone again.
     var muted = message.k === mutes ? s.muted === true : state.muted;
@@ -608,8 +662,9 @@ const SCRIPT = String.raw`
       // Until the call is on, the page that opened this window hears that it is here: one that crashes cannot say so.
       tell('here');
       var here = setInterval(function () { if (told || finished) clearInterval(here); else tell('here'); }, 2000);
-      startCall();
     }
+    if (ROOM && opening) { ROOM.opened(); host.send({ bar: ROOM.window() }); }
+    if ((given || ROOM) && opening) startCall();
     tellOpener();
   }
   /** The call is on, with its microphone: the page that opened this window can close. */
@@ -622,8 +677,9 @@ const SCRIPT = String.raw`
   /** The call does not know this page (any more). */
   function gone() {
     if (finished) return;
-    if (pc) return finish(T.cut);
+    if (pc || ROOM && state.view !== 'opening') return finish(T.cut);
     finished = true;
+    if (ROOM) { unhear(); return ROOM.refused(); }
     set({ view: 'invalid' });
     closeFloating();
   }
@@ -631,14 +687,24 @@ const SCRIPT = String.raw`
   views.push(createView(document, false));
   draw();
   host.connect(onMessage, gone, given ? 'join' : '');
-  window.addEventListener('pagehide', function () { if (!finished) host.leave(); });
-})();
-`
+  hear(window, 'pagehide', function () { if (!finished) host.leave(); });
+  return {
+    /** The room gives up on a link this page did not get: it may still be opened in a tab. */
+    drop: function () { finished = true; host.stop(); unhear(); },
+    /** Another window of OpenCode is in the room's frame: said at once. */
+    seen: function () { if (!finished) host.send({ bar: ROOM.window() }); }
+  };
+}`
 
-const spanish = (lang: string): boolean => /^es\b/i.test(lang)
+/** The call's script with its texts in place, as an expression: a function of the room (null: the page of a link). */
+export function callScript(lang: string): string {
+  return CALL.replace("__TEXTS__", () => json(spanish(lang) ? ES : EN)).replace("__LANG__", () => json(spanish(lang) ? "es" : "en"))
+}
+
+export const spanish = (lang: string): boolean => /^es\b/i.test(lang)
 /** Safe inside a script element: no `<` closes it. */
-const json = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c")
-const escape = (text: string): string => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
+export const json = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c")
+export const escape = (text: string): string => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
 
 const shell = (lang: string, title: string, nonce: string, body: string): string =>
   `<!doctype html>\n<html lang="${lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex">\n<title>${escape(title)}</title>\n<style nonce="${nonce}">${STYLE}</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`
@@ -646,8 +712,7 @@ const shell = (lang: string, title: string, nonce: string, body: string): string
 /** The page of one call. It carries no token (it is in the page's own address), no session and nothing of the server. */
 export function callPage(lang: string, nonce: string): string {
   const texts = spanish(lang) ? ES : EN
-  const code = SCRIPT.replace("__TEXTS__", () => json(texts)).replace("__LANG__", () => json(spanish(lang) ? "es" : "en"))
-  return shell(spanish(lang) ? "es" : "en", texts.title, nonce, `<audio autoplay></audio>\n<script nonce="${nonce}">${code}</script>`)
+  return shell(spanish(lang) ? "es" : "en", texts.title, nonce, `<audio autoplay></audio>\n<script nonce="${nonce}">(${callScript(lang)})(null);</script>`)
 }
 
 /** What a link that is over, or never was, shows: the same for both. */

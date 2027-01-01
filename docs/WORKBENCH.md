@@ -239,7 +239,7 @@ The e2e scripts run everything but the window, the microphone and the speakers (
 
 Off by default. With `voice.call.web.enabled` the call button of OpenCode Web opens a **call page**, and the call is made in a small window of its own: that window is the microphone and the speaker of the call. In the Desktop app the button calls as before, and the menu next to it gets **In the browser**.
 
-1. Press the call button in the session. The page opens; if the browser blocked it, the drawer above the composer has **Open the call page**.
+1. Press the call button in the session (on a phone or a tablet it is in a row above the composer). The page opens; if the browser blocked it, the drawer above the composer has **Open the call page**.
 2. Press **Start call** in the page and allow the microphone. The call opens in a small window; once it is connected the page closes by itself and the browser shows the tab it came from, OpenCode ([where that works](#back-to-opencode)). That press takes the place of `voice.call.confirm`, which does not ask for these calls. A soft tone says it listens. It does not greet you: this kind of voice only speaks after you do.
 3. The small window has the state, what was heard and said, a sound level, **Mute** and **Hang up**. In Chrome and Edge, **Keep on top** puts the same controls in a window that stays over the others; closing that one does not hang up.
 4. The small window must stay open. Closing or reloading it ends the call; the work it asked for goes on in the session. The drawer in OpenCode follows the call too, with its own mute and hang up.
@@ -256,13 +256,114 @@ Each link opens one page, for one call. It expires after 2 minutes unopened, and
 
 Talking or pressing **Keep the call**, in either place, starts the count again. The microphone is closed for the moment a tone sounds, so the tone is never taken for you. While a request is being worked on the limit is `voice.call.workMinutes` instead, and the same two warnings come before it: at 4:15 and 4:45 of the default 5 minutes. `0` in either one: never.
 
+#### OpenCode Web with the call in a bar
+
+With `voice.call.web.url` and `.port` set, the daemon also serves `https://code.example.com/apex-call/room`: the whole of OpenCode Web with a bar above it. Press the call button there and the call is made in the bar, with no tab and no small window. With no call there is no bar.
+
+- **The bar** has the state, the time, a sound level, **Mute** and **Hang up**; the two warnings when nobody talks, with **Keep the call**; and the reason when a call ends by itself, until you close it.
+- **The call goes on** while you change session, go back or forward, or OpenCode reloads inside the page. Reloading or closing the whole tab would end it, so the browser asks first. Pulling down on a phone does not reload.
+- **If the bar cannot make the call**, it opens in its tab as always. If the browser blocks that tab too, the bar has **Open the call page**. If OpenCode does not load in the page, or something else answers in its place (the error page of a proxy), there is a link to it without the bar.
+- **The buttons of the call are only in the bar** for the OpenCode below it: its drawer keeps what is said, and the call button and the row above the composer hide, the selector Session | Global of that row too. Any other window of OpenCode keeps its own buttons, and so does this one if the bar goes away.
+- The address, the title of the tab, and back and forward follow the session that is open.
+
+It needs no key of its own, and `voice.call.web.enabled: false` turns it off: whoever still opens it is sent to OpenCode. The plain address of OpenCode works as before.
+
+**Entering by the usual address (optional).** One more rule in the proxy sends whoever opens `https://code.example.com/` to the daemon, which answers with the way to the bar. Only that: a page opened (`Sec-Fetch-Mode: navigate`) at the path `/`. Any other path goes straight to OpenCode, and so does an address with `apex-room`, which is how the page loads OpenCode inside itself: without that exception it would go round and round. An address that carries more than a session, such as a sign-in link, is sent on to OpenCode whole.
+
+Keep the fallback in these rules: with it, OpenCode opens as always when the daemon does not run. These rules were checked against the documentation of Caddy and Traefik; they have not been run in either.
+
+In Caddy, before the last `reverse_proxy`:
+
+```caddy
+  @enter {
+    method GET
+    path /
+    header Sec-Fetch-Mode navigate
+    not query apex-room=*
+  }
+  reverse_proxy @enter 127.0.0.1:47821 127.0.0.1:4096 {
+    lb_policy first
+    lb_try_duration 5s
+    fail_duration 10s
+    transport http {
+      dial_timeout 500ms
+      response_header_timeout 2s
+    }
+  }
+```
+
+`first` asks the daemon and, when it does not answer, OpenCode. `fail_duration` is needed: without it Caddy would keep asking the daemon. The transport's limits are for a daemon that hangs; they hold for OpenCode's page too. If the OpenCode site asks for a login or adds headers, `@enter` has to go through the same.
+
+In Traefik, a file of its own in the folder of its file provider (a `failover` service cannot be written as container labels):
+
+```yaml
+http:
+  routers:
+    apex-enter:
+      rule: Host(`code.example.com`) && Path(`/`) && Method(`GET`) && Header(`Sec-Fetch-Mode`, `navigate`) && !QueryRegexp(`apex-room`, `.*`)
+      priority: 1000             # above the one of your OpenCode router
+      entryPoints: [https]
+      middlewares: [my-login]    # the same ones as your OpenCode router, or none if it has none
+      tls: {}                    # the same as there, with its options and certResolver
+      service: apex-enter
+  services:
+    apex-enter:
+      failover:
+        service: apex-room
+        fallback: opencode       # the service your OpenCode router uses
+    apex-room:
+      loadBalancer:
+        serversTransport: apex-room
+        healthCheck:
+          path: /apex-call/room
+          interval: 2s
+          timeout: 1s
+        servers:
+          - url: http://opencode:47821
+  serversTransports:
+    apex-room:
+      forwardingTimeouts:
+        dialTimeout: 1s
+        responseHeaderTimeout: 2s
+```
+
+- **Copy `middlewares` and `tls` from the OpenCode router**, `tls.options` included. A login that is set there would otherwise be skipped for `/`.
+- **The name of the fallback:** as it is when that service is in a file too (Easypanel writes its own in `main.yaml`); with its provider, `opencode@docker`, when it comes from container labels.
+- **Traefik 2** writes the matchers as ``Headers(`Sec-Fetch-Mode`, `navigate`)`` and ``!Query(`apex-room=1`)``.
+- **A file with a mistake can stop Traefik from loading all the files of the folder.** Write it somewhere else, check it, and then move it in.
+
+**What happens when the daemon stops.** Traefik finds out with its next health check: interval plus timeout, so up to 3 seconds with these values. Until then `/` answers with an error, after up to 1 second if the computer does not respond and up to 2 if the daemon hangs (Traefik's own limit for connecting is 30 seconds, which is why the file sets one). Every time Traefik reloads its configuration it takes the daemon as healthy again until the next check. Reload the page after that. Traefik 3.7 and later can also fall back within the same request, with `failover.errors`; older versions do not know that key, so leave it out there. Caddy falls back within the same request when the daemon does not take the connection.
+
+**No header on OpenCode that forbids frames.** The page shows OpenCode in a frame of the same address. If your proxy adds `X-Frame-Options: DENY` or a policy with `frame-ancestors 'none'` to OpenCode, the frame stays empty and the page shows the link to OpenCode without the bar. `SAMEORIGIN` and `'self'` are fine.
+
+**Try it first without anybody noticing.** Add one more condition to the rule, ``&& Header(`X-Apex-Test`, `1`)`` in Traefik or `header X-Apex-Test 1` in Caddy, and ask with it:
+
+```sh
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Sec-Fetch-Mode: navigate' -H 'X-Apex-Test: 1' https://code.example.com/
+```
+
+| Daemon | Expected |
+| --- | --- |
+| running | `302` and an address that ends in `/apex-call/room?home` |
+| just stopped (ask OpenCode to use the tool `apex_daemon`, action `stop`) | `200`, or an error for the seconds above in Traefik |
+| 10 seconds later | `200`: OpenCode as always |
+
+If the three are right, take the condition out.
+
+- **To get past it:** `https://code.example.com/?apex-room=1` is always OpenCode without the bar.
+- **To remove it:** delete `@enter` and its `reverse_proxy` and reload (Caddy), or move the file out of the folder (Traefik). Nothing stays in the browser.
+
+What was run: the same rule and the same fallback, in the small proxy of `scripts/web-call-e2e.ts`, with Chromium, and a phone as Chromium imitates it. Not run: these lines in a real Caddy or Traefik, Safari, Firefox, a real phone, and OpenCode installed as an app from this page.
+
+What is different from the plain address: each tab has its own bar, and a call does not move between them. A call started from elsewhere (the Desktop app, a tab at the plain address) opens its page, not the bar of an open tab. Without the optional rule the address shown is `/apex-call/room?session=…`.
+
 #### Back to OpenCode
 
 OpenCode opens the page without a link back to itself (`noopener`), and a page cannot bring another tab to the front. What does work is closing: the browser then shows the tab the page came from. That is why the call moves to a small window.
 
 - **Chrome, Edge and other Chromium browsers:** automatic, when the call is connected and never before the microphone is allowed. The small window may keep the keyboard until you click in OpenCode. Checked in Chromium with OpenCode Web.
 - **Firefox:** the same is expected. Checked only in headless Firefox with minimal pages that use the same headers and opening flags, not with OpenCode Web nor a call.
-- **The small window closes or shows an error before the call is in it:** closed, the call ends at once and you can call again; with an error page, after 8 seconds the page offers **Start call** again and the call is made there.
+- **The small window closes or shows an error before the call is in it:** the page offers **Start call** again and the call is made there: at once when it closed, after 8 seconds with an error page. If you close it while it connects, the call ends.
 - **Safari:** not checked. If the page does not close, it says that the call is on and that you can close it.
 - **A browser that blocks the small window, and phones and tablets:** the call stays in the page, which tells you to go back to the OpenCode tab. Do not close the page. In Chrome and Edge the floating window opens with the press, as it did in 2.5.5.
 - **From the Desktop app:** the page closes too, but the browser cannot bring the app to the front.
@@ -278,7 +379,7 @@ OpenCode opens the page without a link back to itself (`noopener`), and a page c
 { "voice": { "enabled": true, "call": { "enabled": true, "model": "openai/gpt-live-1.1", "web": { "enabled": true, "url": "https://code.example.com/apex-call", "port": 47821 } } } }
 ```
 
-The daemon then listens on `0.0.0.0:47821` from the first call until it stops, and serves only the call page there. Let only the proxy reach that port. The proxy may keep the path or take it off. It must not hold back the replies (the page listens to a stream), and should not log these addresses, since each one carries the call's token.
+The daemon then starts with OpenCode (after an update, an older one that is in a call is left until the call ends), stays, and listens on `0.0.0.0:47821`: only for [OpenCode Web with the call in a bar](#opencode-web-with-the-call-in-a-bar), which has no secret, until there is a call, and for that call's page while there is one. There is one daemon per person, so several OpenCode servers share the port. Let only the proxy reach that port. The proxy may keep the path or take it off. It must not hold back the replies (the page listens to a stream), and should not log these addresses, since each one carries the call's token.
 
 ```nginx
 location /apex-call/ {

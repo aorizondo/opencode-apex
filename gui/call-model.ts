@@ -21,6 +21,8 @@ export interface CallSnapshot {
   stage?: "page" | "mic"
   /** Nobody has talked for a while in a call that cannot ask aloud. `last`: the countdown before hanging up. `work`: a request is still being worked on. */
   idle?: { last: boolean; work: boolean; leftMs: number }
+  /** The window of OpenCode that has the call in a bar above it (daemon/call-room.ts). */
+  bar?: string
 }
 
 /** The `call.status` reply (core/wb-voice-call-rpc.ts). */
@@ -65,6 +67,7 @@ export function snapshotOf(out: unknown): CallSnapshot | null {
     ...(s.micSilent === true ? { micSilent: true } : {}),
     ...(s.stage === "page" || s.stage === "mic" ? { stage: s.stage } : {}),
     ...(isObj(s.idle) ? { idle: { last: s.idle.last === true, work: s.idle.work === true, leftMs: typeof s.idle.leftMs === "number" ? s.idle.leftMs : 0 } } : {}),
+    ...(typeof s.bar === "string" && s.bar !== "" ? { bar: s.bar } : {}),
     ...(typeof s.error === "string" ? { error: s.error } : {}),
     ...(typeof s.errorCode === "string" ? { errorCode: s.errorCode } : {}),
   }
@@ -136,7 +139,7 @@ export function clock(ms: number): string {
 export function sameSnapshot(a: CallSnapshot | null, b: CallSnapshot | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.stage === b.stage && a.idle?.last === b.idle?.last && a.idle?.work === b.idle?.work && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
+  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.stage === b.stage && a.bar === b.bar && a.idle?.last === b.idle?.last && a.idle?.work === b.idle?.work && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
 }
 
 /** The call counts as running while its snapshot is not `ended`. */

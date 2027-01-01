@@ -95,6 +95,12 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   const byPage = (): boolean => status?.web === true && (App.Platform === "web" || !status.available)
   /** The window's own id, for the shortcut: two windows of the app are told apart by it. */
   const windowId = `w${Math.random().toString(36).slice(2, 10)}`
+  /**
+   * This window is the one below the bar that holds the call (daemon/call-room.ts): mute, hang up and "Keep the call" are there and not here too.
+   * The bar reads the name of this window in the id of the drawer, which OpenCode Web takes from its key, and the daemon tells it back with the
+   * state of the call while that page is connected. Any other window, and this one as soon as the bar is gone, has its buttons.
+   */
+  const inBar = (): boolean => snap?.bar === windowId && inCall(snap)
   const desktop: DesktopCall = createDesktopCall(desktopHost(), {
     changed: () => {
       const d = desktop.snapshot()
@@ -473,7 +479,30 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   }
 
   bridge.callActive = calling
-  bridge.callKey = () => `${offered()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}:${modeNow()}:${wanted ?? aboutNow()?.scope ?? ""}:${menuOpen}`
+  /**
+   * OpenCode Web (checked in 2.7.0) has no composer toolbar on a touch screen: it draws only its own pickers there, so what a plugin adds to
+   * `composer.toolbar` is never asked for, and the button was missing on every phone. In a narrow window the button has a row of its own above
+   * the composer, which is drawn everywhere. `Layout.Narrow()` says so, and not the slot's `compact`: 2.7.0 passes it the wrong way round (true
+   * from 640 points up), and a version that puts it right must not take the button away again. A tablet is wide and has no toolbar either: there
+   * the row comes when the composer has been on screen for a moment and its toolbar was never drawn.
+   */
+  const Layout = ctx.GetService("Layout")
+  const TOOLBAR_MS = 1_500
+  let noToolbar = false
+  let waitingToolbar = false
+  const apart = (): boolean => App.Platform === "web" && (Layout.Narrow?.() === true || (noToolbar && !bridge.toolbarDrawn))
+  function watchToolbar(): void {
+    if (App.Platform !== "web" || noToolbar || waitingToolbar || bridge.toolbarDrawn) return
+    waitingToolbar = true
+    setTimeout(() => {
+      waitingToolbar = false
+      if (bridge.toolbarDrawn) return
+      noToolbar = true
+      changed.Fire()
+    }, TOOLBAR_MS)
+  }
+  bridge.callApart = apart
+  bridge.callKey = () => `${inBar()}:${apart()}:${offered()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}:${modeNow()}:${wanted ?? aboutNow()?.scope ?? ""}:${menuOpen}`
   bridge.callMode = (sid) => {
     if (!offered() || sid === "") return null
     const items = [
@@ -499,7 +528,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     })
   }
   bridge.callIcon = (sid, dir) => {
-    if (!offered()) return null
+    if (!offered() || inBar()) return null
     const busyElsewhere = calling() && !anywhere && callSession !== sid
     const active = calling() && !busyElsewhere
     const button = ui.iconButton({
@@ -555,6 +584,17 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         }
         if (dismissed || (callSession !== sid && !anywhere)) return null
         const s = snap
+        const words = (top: number) => !!s && inCall(s) && (s.heard !== "" || s.said !== "")
+          ? ui.frame({ key: "apex-call-words", direction: "col", px: 12, pt: top, pb: 10, gap: 6, maxH: 280, scrollY: true }, [
+              s.heard !== "" ? ui.text(`${say("you")}: ${s.heard}`, { size: 13, lineHeight: 19, color: "text-weak", wrap: true, selectable: true }) : null,
+              s.said !== "" ? ui.text(`${say("voice")}: ${s.said}`, { size: 15, lineHeight: 22, color: "text-base", wrap: true, selectable: true }) : null,
+            ])
+          : null
+        // The bar has everything else.
+        if (inBar()) {
+          const said = words(10)
+          return said ? ui.row({ w: "full", justify: "end" }, [ui.frame({ key: `apex-call-drawer-${windowId}`, direction: "col", maxW: 600, shrink: true, radius: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [said])]) : null
+        }
         if (!s && message === "" && !starting) return null
         const failed = s ? s.phase === "ended" && !!s.error : message !== ""
         const text = s ? (s.error !== undefined ? errorLine(s.errorCode, s.error, say) : "") : message
@@ -566,7 +606,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         const idle = idleLine(s, say)
         const dot = deaf || idle !== "" ? "status-warning" : failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
         return ui.row({ w: "full", justify: "end" }, [
-          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: live && (s!.heard !== "" || s!.said !== "") ? 600 : 380, shrink: true, radius: 8, fill: "surface-1", border: failed || s?.idle?.last === true ? "status-danger" : deaf || idle !== "" ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
+          ui.frame({ key: `apex-call-drawer-${windowId}`, direction: "col", maxW: live && (s!.heard !== "" || s!.said !== "") ? 600 : 380, shrink: true, radius: 8, fill: "surface-1", border: failed || s?.idle?.last === true ? "status-danger" : deaf || idle !== "" ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
             ui.row({ minH: 34, pl: 10, pr: 4, gap: 6, align: "center" }, [
               ui.frame({ w: 8, h: 8, radius: 4, fill: dot }, []),
               deaf ? ui.icon("apex-mic-off", { size: 14, color: "status-warning" }) : null,
@@ -609,15 +649,25 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
                 ])
               : null,
             notice !== "" && (live || starting) ? ui.frame({ px: 10, pb: 6 }, [ui.text(notice, { size: 11, color: "status-warning", wrap: true })]) : null,
-            live && (s!.heard !== "" || s!.said !== "")
-              ? ui.frame({ key: "apex-call-words", direction: "col", px: 12, pb: 10, gap: 6, maxH: 280, scrollY: true }, [
-                  s!.heard !== "" ? ui.text(`${say("you")}: ${s!.heard}`, { size: 13, lineHeight: 19, color: "text-weak", wrap: true, selectable: true }) : null,
-                  s!.said !== "" ? ui.text(`${say("voice")}: ${s!.said}`, { size: 15, lineHeight: 22, color: "text-base", wrap: true, selectable: true }) : null,
-                ])
-              : null,
+            words(0),
           ]),
         ])
       }),
+  })
+
+  // The button where the composer has no toolbar (see `apart`): next to the composer, below the drawer.
+  ctx.AddSlot({
+    id: "call-row",
+    at: "composer.before",
+    order: 100,
+    render: (view, props) => {
+      watchToolbar()
+      return view.Memo("apex-call-row", `${props.sessionId ?? ""}:${props.directory ?? ""}:${apart()}:${changed.Version()}`, () => {
+        const sid = props.sessionId ?? ""
+        const button = apart() ? bridge.callIcon(sid, props.directory ?? "") : null
+        return button ? ui.row({ w: "full", justify: "end", align: "center", gap: 4 }, [bridge.callMode(sid), button]) : null
+      })
+    },
   })
 
   // The plugin says a call started (maybe from the shortcut): look once. Nothing polls while idle.

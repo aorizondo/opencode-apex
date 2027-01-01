@@ -26,7 +26,7 @@ bunPlugin({
 const callModule = "../gui/call"
 const bridgeModule = "../gui/call-bridge"
 const { attachCall } = (await import(callModule)) as { attachCall: unknown }
-const { createCallBridge } = (await import(bridgeModule)) as { createCallBridge: () => { callIcon: (s: string, d: string) => unknown; callMode: (s: string) => unknown } }
+const { createCallBridge } = (await import(bridgeModule)) as { createCallBridge: () => { toolbarDrawn: boolean; callApart: () => boolean; callIcon: (s: string, d: string) => unknown; callMode: (s: string) => unknown } }
 
 let passed = 0
 let failed = 0
@@ -74,7 +74,7 @@ function working(helper: { written: string[]; emit: (event: Record<string, unkno
 }
 
 interface FakeServer { key: string; name: string; state: string; isLocal: boolean; apex: boolean; url?: string; current?: boolean; id?: string; host?: string }
-function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeServer[]; route?: Record<string, unknown>; confirm?: boolean; greeting?: boolean; remote?: Record<string, unknown>; state?: () => Record<string, unknown>; files?: Map<string, string>; helper?: { written: string[]; emit: (event: Record<string, unknown>) => void }; writeOk?: boolean; crossServer?: Record<string, boolean>; locale?: string; current?: string; mode?: string; sync?: () => Record<string, unknown>; platform?: string; status?: Record<string, unknown>; start?: Record<string, unknown> } = {}) {
+function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeServer[]; route?: Record<string, unknown>; confirm?: boolean; greeting?: boolean; remote?: Record<string, unknown>; state?: () => Record<string, unknown>; files?: Map<string, string>; helper?: { written: string[]; emit: (event: Record<string, unknown>) => void }; writeOk?: boolean; crossServer?: Record<string, boolean>; locale?: string; current?: string; mode?: string; sync?: () => Record<string, unknown>; platform?: string; status?: Record<string, unknown>; start?: Record<string, unknown>; narrow?: () => boolean } = {}) {
   const servers: FakeServer[] = over.servers ?? [
     { key: "local", name: "Mi PC", state: "ready", isLocal: true, apex: true },
     { key: "http://workshop:4096", name: "workshop", state: "ready", isLocal: false, apex: true },
@@ -121,6 +121,7 @@ function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeSer
         case "Sessions": return { Get: () => ({ title: "Fix login" }) }
         case "System": return { OpenExternal: (url: string) => void opened.push(url) }
         case "Secrets": return { Available: () => false }
+        case "Layout": return { Narrow: () => over.narrow?.() === true }
         default: return {}
       }
     },
@@ -139,6 +140,8 @@ function world(over: { hidden?: string[]; noCurrent?: boolean; servers?: FakeSer
     setCurrent(key: string) { current = key },
     servers,
     event(prefix: string, data: unknown) { events[prefix]?.Fire({ data, serverId: "local", type: prefix }) },
+    /** The button's own row above the composer: what it draws, or null. */
+    row: () => slots.filter((s) => s.id === "call-row").map((s) => s.render({ Memo: (_k: string, _v: string, f: () => unknown) => f() }, { sessionId: route.sessionId ?? "", directory: "/w" }))[0] as Node | null,
     press: () => (bridge.callIcon(String(route.sessionId ?? ""), "/w") as Node).children,
     icon: () => bridge.callIcon(String(route.sessionId ?? ""), "/w") as Node | null,
     serversChanged,
@@ -148,6 +151,36 @@ const presser = (w: ReturnType<typeof world>) => {
   const row = w.icon()!
   const button = row.kind === "row" ? (row.children[0] as Node) : row
   return () => (button.props.onPress as () => void)()
+}
+
+console.log("the button where the composer has no toolbar (a phone, a tablet)")
+{
+  const web = { enabled: true, available: false, web: true, desktop: true }
+  const has = (w: ReturnType<typeof world>) => find(w.row(), (n) => n.props.key === "apex-call").length === 1
+  const phone = world({ platform: "web", narrow: () => true, status: web })
+  check("a narrow window: a row above the composer has it, with the selector", (await until(() => has(phone))) && find(phone.row(), (n) => n.kind === "segmented").length === 1 && phone.bridge.callApart(), phone.row())
+  ;(find(phone.row(), (n) => n.props.key === "apex-call")[0]!.props.onPress as () => void)()
+  check("and it calls", await until(() => phone.rpcs.some((r) => r.method === "call.start" && (r.input as { web?: boolean }).web === true)))
+  const desk = world({ platform: "web", status: web })
+  desk.bridge.toolbarDrawn = true
+  await until(() => desk.icon() !== null)
+  desk.row()
+  await wait(1_700)
+  check("a wide window whose toolbar was drawn: only there", desk.row() === null && !desk.bridge.callApart(), desk.row())
+  const tablet = world({ platform: "web", status: web })
+  await until(() => tablet.icon() !== null)
+  check("a wide one whose toolbar was not drawn yet: nothing at first", tablet.row() === null)
+  check("then the row", await until(() => has(tablet)), tablet.row())
+  tablet.bridge.toolbarDrawn = true
+  check("which goes when there is a toolbar after all", tablet.row() === null && !tablet.bridge.callApart())
+  const app = world({ narrow: () => true })
+  await until(() => app.icon() !== null)
+  app.row()
+  await wait(1_700)
+  check("the Desktop app always has its toolbar", app.row() === null && !app.bridge.callApart())
+  const off = world({ platform: "web", narrow: () => true, status: { ...web, web: false } })
+  await wait(50)
+  check("no call to offer: no row", off.row() === null)
 }
 
 console.log("the button")
@@ -420,6 +453,25 @@ console.log("a call in the browser")
   check("the page is open: what to do in it, and no button to open it again", (await until(() => textOf(w.draw()).includes("Pulsa Empezar llamada"))) && find(w.draw(), (n) => n.props.key === "apex-call-page").length === 0, textOf(w.draw()))
   snapshot = { ...snapshot, stage: undefined, phase: "listening", elapsedMs: 1000 }
   check("then it is a call like any other", (await until(() => textOf(w.draw()).includes("Escuchando"))) && find(w.draw(), (n) => n.props.key === "apex-call-mute").length === 1, textOf(w.draw()))
+  {
+    const controls = () => [...find(w.draw(), (n) => ["apex-call-mute", "apex-call-end", "apex-call-keep", "apex-call-page"].includes(String(n.props.key))), ...(w.icon() ? [w.icon()!] : []), ...(w.row() ? [w.row()!] : [])]
+    const key = String(find(w.draw(), (n) => String(n.props.key).startsWith("apex-call-drawer-"))[0]?.props.key)
+    check("the drawer carries the name of this window, for the bar to read", /^apex-call-drawer-w[a-z0-9]{1,15}$/.test(key), key)
+    const narrow = { ...snapshot, heard: "", said: "" }
+    snapshot = { ...narrow, bar: key.slice("apex-call-drawer-".length), idle: { last: false, work: false, leftMs: 45_000 } }
+    check("the bar above this window holds the call: no button of it is here too", await until(() => controls().length === 0), controls().map((n) => n.props.key))
+    check("and with nothing said there is no drawer", textOf(w.draw()).trim() === "", textOf(w.draw()))
+    snapshot = { ...snapshot, heard: "cuenta", said: "Voy" }
+    check("what is said is read here", (await until(() => textOf(w.draw()).includes("Voy"))) && textOf(w.draw()).includes("cuenta") && controls().length === 0 && !textOf(w.draw()).includes("Escuchando"), textOf(w.draw()))
+    snapshot = { ...snapshot, bar: "wother" }
+    check("the bar of another window: this one keeps its buttons", await until(() => controls().length >= 4), controls().map((n) => n.props.key))
+    snapshot = { ...snapshot, bar: key.slice("apex-call-drawer-".length) }
+    await until(() => controls().length === 0)
+    snapshot = { ...snapshot, bar: undefined }
+    const from = Date.now()
+    check("the bar is gone: the buttons are back at the next look", (await until(() => controls().length >= 4)) && Date.now() - from < 900, Date.now() - from)
+    snapshot = { ...narrow, idle: undefined }
+  }
   snapshot = { ...snapshot, idle: { last: false, work: false, leftMs: 45_000 } }
   check("nobody talks: the drawer asks, with a button", (await until(() => textOf(w.draw()).includes("¿Sigues ahí?"))) && find(w.draw(), (n) => n.props.key === "apex-call-keep")[0]?.props.text === "Mantener la llamada", textOf(w.draw()))
   snapshot = { ...snapshot, idle: { last: true, work: false, leftMs: 14_200 } }

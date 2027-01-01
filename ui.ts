@@ -73,6 +73,9 @@ import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { registerHeardTool } from "./core/voice-call-heard-tool.js"
 import { livePersonaPort } from "./core/voice-call-persona.js"
 import { liveVocabulary } from "./core/voice-call-vocab.js"
+import { callDaemonPort } from "./core/voice-call-client.js"
+import { askForRoom } from "./core/voice-call-room.js"
+import { daemonHeldByCall } from "./core/daemon-client.js"
 import { learnFix, runningCall } from "./core/wb-voice-call-rpc.js"
 import { outboundRedact, redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
@@ -890,6 +893,13 @@ export function register(
       start: () => startProposalsTimer(proposals, undefined, workbench.enabled),
     })
     yield* Effect.addFinalizer(() => Effect.sync(releaseProposals))
+
+    // OpenCode Web with the call in a bar (voice.call.web.url and .port): its page must be there before the first call. In the background, as it may start the daemon.
+    if (workbench.enabled()) {
+      let closed = false
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (closed = true)))
+      yield* Effect.promise(() => askForRoom(workbench.config().voice, callDaemonPort({ version: APEX_VERSION }), (line) => pluginLog("warn", `voice: ${line}`), { held: () => daemonHeldByCall(APEX_VERSION), stopped: () => closed }).catch(() => undefined)).pipe(Effect.forkScoped)
+    }
 
     // Cada commit correcto del plan (plan.ts, commitPlan) sale como `plan.updated`. Solo en vivo: un cliente
     // que llega tarde pide `plan.view`. Un fallo al emitir no toca el commit.

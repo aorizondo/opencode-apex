@@ -116,6 +116,25 @@ export interface EnsureOptions {
   readonly startTimeoutMs?: number
 }
 
+/**
+ * Whether the daemon holds a voice call, asked so that one of any older version says it and loses nothing: `vocab` with no words answers yes only
+ * during a call and changes nothing; then `state`, which would take the call's requests from the window that follows it, can only show one whose page has
+ * not started yet.
+ */
+async function inCall(info: DaemonInfo): Promise<boolean> {
+  const ask = <T>(action: string): Promise<T | undefined> => call<T>(info, "POST", `/workbench/voice/call/${action}`, { workbench: true }, 3_000).catch(() => undefined)
+  if ((await ask<{ ok?: boolean }>("vocab"))?.ok === true) return true
+  const state = await ask<{ snapshot?: { phase?: string } | null }>("state")
+  return typeof state?.snapshot?.phase === "string" && state.snapshot.phase !== "ended"
+}
+
+/** An older daemon that holds a call, maybe of another OpenCode: a newer plugin leaves it alone until the call ends (see `ensureDaemon`). */
+export async function daemonHeldByCall(version: string, paths: DaemonPaths = daemonPaths()): Promise<boolean> {
+  const info = readInfo(paths)
+  const health = await healthy(info)
+  return !!info && !!health && newerVersion(version, health.version) && (await inCall(info))
+}
+
 /** El daemon vivo, lanzándolo (o sustituyéndolo por uno más nuevo) si hace falta. */
 export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient | null> {
   const paths = options.paths ?? daemonPaths()
@@ -123,7 +142,8 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
   let health = await healthy(info)
   // Plugin actualizado: el daemon viejo se cierra y arranca el nuevo, pero solo cuando esta llamada puede arrancarlo
   // (spawn). Sin spawn (una lectura de estado), el daemon que corre sigue vivo: se devuelve su cliente.
-  if (health && info && options.spawn && newerVersion(options.version, health.version)) {
+  // Una llamada de voz en curso se cortaría: mientras dura, sirve el daemon viejo; lo sustituye la primera llamada a esta función tras colgar.
+  if (health && info && options.spawn && newerVersion(options.version, health.version) && !(await inCall(info))) {
     await call(info, "POST", "/v1/shutdown", {}).catch(() => undefined)
     for (let i = 0; i < 50 && (await healthy(info)); i++) await sleep(100)
     health = null

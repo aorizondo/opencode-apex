@@ -37,6 +37,8 @@ export interface CallSnapshot {
   readonly stage?: "page" | "mic"
   /** Nobody has talked for a while and the voice cannot ask aloud (a call in the browser): the question to show. `last`: the countdown before hanging up. `work`: a request is still being worked on. */
   readonly idle?: { readonly last: boolean; readonly work: boolean; readonly leftMs: number }
+  /** The window of OpenCode that has the call in a bar above it (daemon/call-room.ts): its buttons are there. */
+  readonly bar?: string
 }
 
 /** The common events of both protocols. */

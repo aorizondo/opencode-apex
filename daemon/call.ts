@@ -122,6 +122,8 @@ export interface CallTransport {
   readonly target: CallTarget
   audio(): CallAudio
   socket(handlers: SocketHandlers): CallSocket
+  /** What a call that did not begin in time was waiting for. */
+  missing?(): { readonly code: string; readonly text: string }
 }
 
 export interface CallConfig {
@@ -170,6 +172,8 @@ export interface CallDeps {
   /** How long the butler's filler waits for the butler's own answer (default HOLD_DELAY_MS). */
   readonly holdMs?: number
   readonly silentMicMs?: number
+  /** How long the voice server has to start the call (CONNECT_TIMEOUT_MS; tests shorten it). */
+  readonly connectMs?: number
   /** What the output buffer holds before the sound is heard (default OUTPUT_LAG_MS); the desktop application will tell its own. */
   readonly outputLagMs?: number
   /** How long after a cut with no words the voice goes on by itself, and after a short filler (defaults RESUME_MS, FILLER_RESUME_MS). */
@@ -1373,8 +1377,10 @@ export function createCallManager(deps: CallDeps): CallManager {
         call.socket = request.transport ? request.transport.socket(handlers) : deps.socket(target, handlers)
         call.timers.push(
           setTimeout(() => {
-            if (current === call && !call.ready) finish(call, "The voice server did not answer in time.", "connect")
-          }, CONNECT_TIMEOUT_MS),
+            if (current !== call || call.ready) return
+            const missing = request.transport?.missing?.()
+            finish(call, missing?.text ?? "The voice server did not answer in time.", missing?.code ?? "connect")
+          }, deps.connectMs ?? CONNECT_TIMEOUT_MS),
           setTimeout(() => {
             if (current === call) hangup(call)
           }, MAX_CALL_MS),
