@@ -33,6 +33,8 @@ export interface CallSnapshot {
   readonly model: string
   /** The microphone gives no sound right now (asleep, or muted outside the call). */
   readonly micSilent?: boolean
+  /** A call in the browser that has not begun: its page is not open yet (`page`), or waits for the person and the microphone (`mic`). */
+  readonly stage?: "page" | "mic"
 }
 
 /** The common events of both protocols. */
@@ -50,6 +52,8 @@ export type CallEvent =
   /** `itemId` and `contentIndex`: Realtime says which message the sound belongs to (needed to truncate it). */
   | { readonly kind: "audio"; readonly audio: string; readonly itemId?: string; readonly contentIndex?: number }
   | { readonly kind: "response-done"; readonly cancelled?: boolean }
+  /** The server stopped its own voice because the person spoke over it. */
+  | { readonly kind: "interrupted" }
   | { readonly kind: "delegation"; readonly id: string; readonly request: string }
   /** The voice model called a function other than `delegate`: a built-in extra or a custom tool (the daemon knows which). */
   | { readonly kind: "tool"; readonly id: string; readonly name: string; readonly args: string }
@@ -112,7 +116,12 @@ export function mapRealtime(event: unknown): CallEvent[] {
   }
 }
 
-/** GPT-Live events → common events. The delegation carries no text: the caller supplies the user's words since the last one. */
+const TASK_MAX = 4_000
+
+/**
+ * GPT-Live events → common events. The delegation carries no text: the caller supplies the user's words since the last one. A gateway may add
+ * its own reading of them (`x_task.text`), which is the request when the words are missing.
+ */
 export function mapLive(event: unknown): CallEvent[] {
   if (!isObj(event)) return []
   switch (str(event.type)) {
@@ -127,8 +136,10 @@ export function mapLive(event: unknown): CallEvent[] {
     case "session.delegation.created": {
       const delegation = event.delegation
       if (!isObj(delegation) || delegation.target !== "client") return []
-      return [{ kind: "delegation", id: str(delegation.id), request: "" }]
+      return [{ kind: "delegation", id: str(delegation.id), request: isObj(delegation.x_task) ? str(delegation.x_task.text).trim().slice(0, TASK_MAX) : "" }]
     }
+    case "info":
+      return event.code === "output_audio_interrupted" ? [{ kind: "interrupted" }] : []
     case "response.done":
       return [{ kind: "response-done" }]
     case "error":
@@ -211,6 +222,8 @@ export function reduce(state: CallState, event: CallEvent, now: number): CallSta
       return state.phase === "hearing" || state.phase === "speaking" ? state : { ...state, phase: "speaking" }
     case "response-done":
       return { ...state, phase: state.phase === "hearing" ? state.phase : "listening" }
+    case "interrupted":
+      return state.phase === "speaking" || state.phase === "thinking" ? { ...state, phase: "listening" } : state
     case "delegation":
       return { ...state, sinceDelegation: "" }
     case "error":
@@ -366,6 +379,12 @@ export function sayMessages(protocol: CallProtocol, delegationID: string | null,
   if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: line }]
   return [{ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this and nothing else, and call no function: ${line}` } }]
 }
+
+/** Over WebRTC the first words on a request are its answer, unless they begin like this (OpenCode's mobile app says it the same way). */
+export const PROGRESS_LEAD = "Status update, not the result:"
+
+/** A line about work that goes on. */
+export const progressMessages = (protocol: CallProtocol, delegationID: string, line: string, quiet = false): Obj[] => sayMessages(protocol, delegationID, quiet ? `${PROGRESS_LEAD} ${line}` : line)
 
 /** Tells the server where the person stopped hearing an answer (Realtime only). */
 export const truncateMessage = (itemId: string, contentIndex: number, audioEndMs: number): Obj => ({ type: "conversation.item.truncate", item_id: itemId, content_index: contentIndex, audio_end_ms: audioEndMs })

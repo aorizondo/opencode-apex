@@ -11,6 +11,9 @@
  * This window starts the call for the session on screen, polls its state twice a second while it runs, and hangs up on the
  * button. A window that is closed stops polling and the plugin hangs the call up after 15 s.
  *
+ * In a browser (`voice.call.web.enabled`; in the app, from the menu) the call is a page of its own that holds the microphone (daemon/call-web.ts):
+ * this window asks for its link, opens it, and follows the call as in the old way. The page ends the call, not this window.
+ *
  * A call this window did not start (the keyboard shortcut, `apex-call`, 2.4.32; another window) is picked up the same way as one
  * that was running when the window opened: `adopt()` reads `call.state`. It runs on load, on every route change and when the plugin
  * emits `call.changed` (the call started): no timer while idle. An adopted call has no session of its own to draw in, so the drawer
@@ -52,6 +55,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   const Server = ctx.GetService("Server")
   const Servers = ctx.GetService("Servers")
   const Toast = ctx.GetService("Toast")
+  const System = ctx.GetService("System")
   const changed = ctx.CreateSignal()
   /** Only the drawer's clock listens to this one. */
   const ticked = ctx.CreateSignal()
@@ -63,6 +67,8 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   /** The call was picked up, not started here: its drawer and hang-up button show on every session. */
   let anywhere = false
   let starting = false
+  /** The page of the call this window asked for: opened again from the drawer when the browser blocked it. */
+  let pageUrl = ""
   let polling = false
   /** The mode picked in this window for the next call; unset: the setting's. */
   let chosen: "session" | "butler" | undefined
@@ -79,12 +85,14 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   const calling = (): boolean => starting || inCall(snap)
   // What each server says of voice calls (`call.status` on it; no answer: it has no apex), asked again every STATUS_MS and when the list changes.
   const statuses = new Map<string, { at: number; status: CallStatus | null }>()
-  const usable = (): boolean => (!!status && status.enabled && status.available) || [...statuses.values()].some((s) => !!s.status && s.status.enabled && s.status.available)
+  const usable = (): boolean => (!!status && status.enabled && (status.available || status.web === true)) || [...statuses.values()].some((s) => !!s.status && s.status.enabled && s.status.available)
   /**
-   * Whether to offer a call. In a browser the helper cannot run (`Process` is Desktop only), so only a server that keeps the call in its
-   * daemon (`voice.call.desktop.enabled: false`) can make one. A running call is always drawn, to follow it and hang up.
+   * Whether to offer a call. In a browser the helper cannot run (`Process` is Desktop only), so only a server that makes calls with a page of
+   * the browser, or that keeps them in its daemon (`voice.call.desktop.enabled: false`), can make one. A running call is always drawn, to follow it and hang up.
    */
-  const offered = (): boolean => calling() || (App.Platform === "web" ? !!status && status.enabled && status.available && status.desktop === false : usable())
+  const offered = (): boolean => calling() || (App.Platform === "web" ? !!status && status.enabled && (status.web === true || (status.available && status.desktop === false)) : usable())
+  /** Whether the button calls with a page of the browser: always there when the server does it; in the app only when it has no other way. */
+  const byPage = (): boolean => status?.web === true && (App.Platform === "web" || !status.available)
   /** The window's own id, for the shortcut: two windows of the app are told apart by it. */
   const windowId = `w${Math.random().toString(36).slice(2, 10)}`
   const desktop: DesktopCall = createDesktopCall(desktopHost(), {
@@ -288,7 +296,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     changed.Fire()
   }
 
-  async function start(sessionID: string, directory: string): Promise<void> {
+  async function start(sessionID: string, directory: string, web = false): Promise<void> {
     if (calling()) return
     // The call wins: what is being read stops.
     if (bridge.reading()) bridge.stopReading()
@@ -300,12 +308,17 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     dismissed = false
     callSession = sessionID
     anywhere = false
+    pageUrl = ""
     changed.Fire()
-    const res = await Server.RpcAsync(RPC_ID, "call.start", { sessionID, directory, lang: App.Locale(), mode: modeNow() }, { directory: directory || undefined, timeout: START_TIMEOUT_S }).catch(() => undefined)
+    const res = await Server.RpcAsync(RPC_ID, "call.start", { sessionID, directory, lang: App.Locale(), mode: modeNow(), ...(web ? { web: true } : {}) }, { directory: directory || undefined, timeout: START_TIMEOUT_S }).catch(() => undefined)
     const out = outputOf(res)
     if (isObj(out) && out.ok === true) {
       starting = false
-      snap = { phase: "connecting", muted: false, elapsedMs: 0, heard: "", said: "", model: status?.name ?? "" }
+      snap = { phase: "connecting", muted: false, elapsedMs: 0, heard: "", said: "", model: status?.name ?? "", ...(web ? { stage: "page" as const } : {}) }
+      if (web && typeof out.url === "string") {
+        pageUrl = out.url
+        System.OpenExternal(pageUrl)
+      }
       changed.Fire()
       void poll()
       return
@@ -436,9 +449,17 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   }
 
   function onCall(sessionID: string, directory: string): void {
-    void sessionID
-    void directory
+    if (byPage() && !calling()) return callByPage(sessionID, directory)
     void startFrom(undefined)
+  }
+
+  /** The call of the browser. */
+  function callByPage(sessionID: string, directory: string): void {
+    menuOpen = false
+    confirming = null
+    notice = ""
+    desktopCall = false
+    void start(sessionID, directory, true)
   }
 
   bridge.callActive = calling
@@ -481,7 +502,8 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
       disabled: busyElsewhere,
       onPress: () => onCall(sid, dir),
     })
-    if (active || busyElsewhere) return button
+    // With a page of the browser there is one place to call: the session on screen.
+    if (active || busyElsewhere || byPage()) return button
     // The arrow next to it: who to call this time (the drawer above the composer lists them).
     const arrow = ui.iconButton({ key: "apex-call-menu", icon: "chevron-down", label: say("menu"), help: say("menuHelp"), variant: "ghost", color: "text-weak", onPress: () => {
       menuOpen = !menuOpen
@@ -517,6 +539,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
                   ...menuItems({ route: { kind: route.kind, ...(route.sessionId ? { sessionId: route.sessionId } : {}) }, servers: serverViews() }).map((item) =>
                     ui.button({ key: `apex-call-pick-${item.id}`, text: item.choice.kind === "session" ? say("thisSession") : `${say("butlerOf")} ${item.name}`, variant: "ghost", disabled: item.down, onPress: () => void startFrom(item.choice) }),
                   ),
+                  status?.web === true && route.sessionId ? ui.button({ key: "apex-call-pick-browser", text: say("inBrowser"), variant: "ghost", onPress: () => callByPage(route.sessionId ?? "", route.directory ?? "") }) : null,
                 ]),
           ])
         }
@@ -526,7 +549,8 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         const failed = s ? s.phase === "ended" && !!s.error : message !== ""
         const text = s ? (s.error !== undefined ? errorLine(s.errorCode, s.error, say) : "") : message
         const live = !!s && inCall(s)
-        const phase: CallWord = s ? phaseWord(s.phase) : starting ? "connecting" : "ended"
+        const stage = live ? s!.stage : undefined
+        const phase: CallWord = stage ? (stage === "page" ? "webPage" : "webMic") : s ? phaseWord(s.phase) : starting ? "connecting" : "ended"
         // A silent microphone is shown before anything else: talking to it is talking to nobody.
         const deaf = live && !s!.muted && s!.micSilent === true
         const dot = deaf ? "status-warning" : failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
@@ -536,9 +560,9 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
               ui.frame({ w: 8, h: 8, radius: 4, fill: dot }, []),
               deaf ? ui.icon("apex-mic-off", { size: 14, color: "status-warning" }) : null,
               ui.text(failed ? text : deaf ? say(phase === "connecting" ? "micWaiting" : "micQuiet") : phase === "connecting" && desktopCall && callingText !== "" ? callingText : say(phase) + (s?.muted && live ? ` · ${say("muted")}` : ""), { size: 12, color: failed ? "status-danger" : deaf ? "status-warning" : "text-base", shrink: true, ...(failed ? { wrap: true } : { truncate: true }) }),
-              s && !failed ? ui.text(clock(s.elapsedMs), { size: 11, color: "text-weak" }) : null,
+              s && !failed && !stage ? ui.text(clock(s.elapsedMs), { size: 11, color: "text-weak" }) : null,
               ui.frame({ grow: 1 }, []),
-              live
+              live && !stage
                 ? ui.iconButton({
                     key: "apex-call-mute",
                     icon: s!.muted ? "apex-mic-off" : "apex-mic",
@@ -565,6 +589,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
                     },
                   }),
             ]),
+            stage === "page" && pageUrl !== "" ? ui.row({ px: 10, pb: 6 }, [ui.button({ key: "apex-call-page", text: say("openPage"), variant: "ghost", onPress: () => System.OpenExternal(pageUrl) })]) : null,
             notice !== "" && (live || starting) ? ui.frame({ px: 10, pb: 6 }, [ui.text(notice, { size: 11, color: "status-warning", wrap: true })]) : null,
             live && (s!.heard !== "" || s!.said !== "")
               ? ui.frame({ key: "apex-call-words", direction: "col", px: 12, pb: 10, gap: 6, maxH: 280, scrollY: true }, [

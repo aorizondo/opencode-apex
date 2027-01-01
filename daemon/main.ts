@@ -41,6 +41,7 @@ import {
   emptyRegistry,
   randomRoute,
   randomToken,
+  readPassword,
   validRouteName,
   type DaemonInfo,
   type McpInfo,
@@ -144,19 +145,6 @@ const save = () => writePrivate(paths.registry, JSON.stringify(registry, null, 2
 // ============================================================================
 // Servidor de OpenCode por proyecto: el daemon llama a events.ingest en local
 // ============================================================================
-
-function readPassword(target: ServerTarget): string | null {
-  const source = target.password
-  if (!source) return null
-  if (source.kind === "value") return source.value
-  try {
-    const record = JSON.parse(readFileSync(source.file, "utf8")) as Record<string, unknown>
-    const value = record[source.field]
-    return typeof value === "string" ? value : null
-  } catch {
-    return null
-  }
-}
 
 async function ingest(directory: string, input: unknown): Promise<{ ok: boolean; status?: number; error?: string }> {
   const target = registry.servers[directory]

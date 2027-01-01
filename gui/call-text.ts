@@ -53,6 +53,19 @@ export const EN = {
   noModel: "The voice server of that server is not set up well: check voice.call.model and its entry in the OpenCode config.",
   sessionDone: "Session finished",
   handoff: "Passing the call to another butler…",
+  inBrowser: "In the browser",
+  openPage: "Open the call page",
+  webPage: "Opening the call page…",
+  webMic: "Press Start call in the call page",
+  webOff: "Calls in the browser are off (voice.call.web.enabled).",
+  webAddress: "The call page has no valid address: check voice.call.web.url and voice.call.web.port.",
+  webPort: "Another program uses the port of the call page (voice.call.web.port).",
+  micDenied: "The browser did not allow the microphone. Allow it for the call page and call again.",
+  noMic: "The browser found no microphone.",
+  micBusy: "The browser could not start the microphone. Another program may be using it.",
+  pageLate: "The call was not started in its page in time.",
+  pageClosed: "The call ended because its page was closed.",
+  noBroker: "This OpenCode server cannot make voice sessions: calls in the browser need OpenCode 2.7.0 or later.",
 }
 
 export type CallWord = keyof typeof EN
@@ -110,6 +123,19 @@ export const ES: Record<CallWord, string> = {
   noModel: "El servidor de voz de ese servidor no está bien configurado: mira voice.call.model y su entrada en la configuración de OpenCode.",
   sessionDone: "Sesión terminada",
   handoff: "Pasando la llamada a otro mayordomo…",
+  inBrowser: "En el navegador",
+  openPage: "Abrir la página de llamada",
+  webPage: "Abriendo la página de llamada…",
+  webMic: "Pulsa Empezar llamada en la página de llamada",
+  webOff: "Las llamadas en el navegador están apagadas (voice.call.web.enabled).",
+  webAddress: "La página de llamada no tiene una dirección válida: mira voice.call.web.url y voice.call.web.port.",
+  webPort: "Otro programa usa el puerto de la página de llamada (voice.call.web.port).",
+  micDenied: "El navegador no permitió el micrófono. Permítelo en la página de llamada y vuelve a llamar.",
+  noMic: "El navegador no encontró ningún micrófono.",
+  micBusy: "El navegador no pudo abrir el micrófono. Puede que otro programa lo esté usando.",
+  pageLate: "La llamada no se empezó a tiempo en su página.",
+  pageClosed: "La llamada terminó porque se cerró su página.",
+  noBroker: "Este servidor de OpenCode no puede crear sesiones de voz: las llamadas en el navegador necesitan OpenCode 2.7.0 o posterior.",
 }
 
 /** `locale` is Desktop's id for the interface language, such as `"es"` or `"en"`. */
@@ -144,4 +170,13 @@ export const CODE_WORD: Readonly<Record<string, CallWord>> = {
   credential: "credential",
   "lost-server": "lostServer",
   "desktop-off": "desktopOff",
+  "web-off": "webOff",
+  "web-url": "webAddress",
+  "web-port": "webPort",
+  "mic-denied": "micDenied",
+  "no-mic": "noMic",
+  "mic-busy": "micBusy",
+  "page-timeout": "pageLate",
+  "page-closed": "pageClosed",
+  "no-broker": "noBroker",
 }

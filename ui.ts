@@ -781,6 +781,7 @@ export function register(
               vocab: liveVocabulary((text) => outboundRedact?.(text)),
               redact: (text) => outboundRedact?.(text),
               callTool: () => heardReload(),
+              serverUrl: () => workbench.config().events.server.url,
             },
             maintStandalone: () => workbench.config().maintenance.stuck.standalone === true,
           },

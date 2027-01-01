@@ -1120,6 +1120,16 @@ const callObjectSchema = z.object({
       credential: z.enum(["temporary", "any"]).default("temporary"),
     })
     .default(() => ({ enabled: true, credential: "temporary" as const })),
+  // A call from the browser: a page the daemon serves holds the microphone and the speaker, and OpenCode brokers its WebRTC session, so no key
+  // reaches it (daemon/call-web.ts). `port`: a listener on every interface that serves only that page, for a reverse proxy; unset, one on
+  // loopback with any free port. `url`: the address the proxy gives it (https). Global config only: they open a port and say where the call goes.
+  web: z
+    .object({
+      enabled: z.boolean().default(false),
+      url: z.string().min(1).max(500).optional(),
+      port: z.number().int().min(1024).max(65535).optional(),
+    })
+    .default(() => ({ enabled: false })),
   // Ask "Call this session?" before a call starts. Off by default.
   confirm: z.boolean().default(false),
   // Say a short greeting a moment after the call connects, naming who answers ("Aló, mayordomo de X, dime"). Skipped when the person speaks first.
@@ -1809,6 +1819,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // Where the voice server's key may go (to the app) and whether the butler reaches other servers' sessions.
   "voice.call.desktop.credential",
   "voice.call.crossServer",
+  // A page that takes the microphone, a port open to the network and the address the person is sent to.
+  "voice.call.web",
   // A repository must not switch off the question the person asked for before a call.
   "voice.call.confirm",
   // What the voice model is told, may call and is asked to transcribe decides what the call can do and what is sent: global only.

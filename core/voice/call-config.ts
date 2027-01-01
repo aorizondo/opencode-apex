@@ -23,6 +23,11 @@ export interface CallTarget {
   readonly url: string
   /** The full `Authorization` header value, or undefined (a keyless server). Secret: daemon only. */
   readonly authorization?: string
+  /**
+   * A call brokered over WebRTC (core/voice/web-broker.ts). Its voice speaks only when the person has spoken, so nothing is said to a silent
+   * one: no greeting, no "are you there", no goodbye. And it takes the first words on a request for its answer, so progress is marked as such.
+   */
+  readonly quiet?: boolean
 }
 
 export interface PublicTarget {
