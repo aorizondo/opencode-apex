@@ -35,6 +35,10 @@ attachadas por `init.ts`:
   el sondeo de 5 s, que solo corre mientras el panel está visible. Sin valores de enlace, tokens ni contraseñas.
   La TUI tiene el mismo panel en `client/tui-machines.tsx`.
 
+- **Lo que escribes** (`typed.ts`, `typed-hash.ts`): al enviarse la caja, manda al servidor la sesión, la longitud y una huella del texto
+  (nunca el texto) por el RPC `apex-ui` `typed.attest`; al cargar y cada 20 s dice que puede hacerlo (core/typed-ledger.ts, docs/ADVISOR.md).
+  Se comprueba en un OpenCode Web real con `scripts/typed-e2e.ts`.
+
 Sin build: Desktop carga los `.ts` de `gui/` tal cual. Los tipos del RPC son una copia de
 `rpc-ui.ts`; si cambia el contrato, cambiar `cred-types.ts` a la vez. `gui/settings-model.ts` no importa de `core/`
 ni de `client/` (Desktop lo carga en crudo): las formas de referencia son una copia de `core/settings-reference.ts`

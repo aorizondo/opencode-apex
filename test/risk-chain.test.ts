@@ -10,6 +10,8 @@ import { spawn, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { vouch } from "./typed-harness.js"
+import { newestPrompt } from "../core/typed-ledger.js"
 import { fileURLToPath } from "node:url"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
@@ -57,7 +59,10 @@ const quiet = (path: string): any =>
 const withQuiet = (path: string, known: Record<string, unknown>): any =>
   new Proxy(known, { get: (target, key) => (typeof key === "symbol" || key in target || key === "then" ? (target as any)[key] : quiet(`${path}.${String(key)}`)) })
 
-interface Answer { decision: string; reason?: string }
+interface Answer { decision: string; reason?: string; quote?: string }
+/** What the person typed in Desktop: the advisor may allow a risky call only by quoting it (core/advisor-risk.ts). */
+const ORDER = "vacía el fichero y sube la rama"
+vouch("m1", ORDER)
 const OFF = ["redact", "cred", "events", "extras", "agentRequest", "plan", "ui", "idleCompact", "memorySync", "endpoints", "browser", "automations", "machines", "fanout", "voice", "workbench", "tour", "usage"]
 
 let hosts = 0
@@ -66,6 +71,8 @@ async function host(config: Record<string, unknown> = {}) {
   const hooks: ((event: any) => Effect.Effect<void>)[] = []
   const tools = new Map<string, any>()
   const prompts: string[] = []
+  const others: [string, (event: any) => Effect.Effect<void>][] = []
+  const on = (name: string, fn: any) => others.push([name, fn])
   const storage = new Map<string, unknown>()
   const state: { answer: Answer } = { answer: { decision: "allow" } }
   const { advisor, modules, ...rest } = config as any
@@ -85,21 +92,22 @@ async function host(config: Record<string, unknown> = {}) {
     location: { directory: project, project: { id: `p${root}` } },
     permission: withQuiet("permission", { hook: (name: string, fn: any) => Effect.sync(() => void (name === "evaluate" && hooks.push(fn))) }),
     mcp: withQuiet("mcp", { transform: (fn: any) => Effect.sync(() => void fn(withQuiet("mcp.editor", { list: () => [["beeper", {}]] }))) }),
-    tool: withQuiet("tool", { transform: (fn: any) => Effect.sync(() => void fn(withQuiet("tool.editor", { add: (tool: any) => void tools.set(tool.name, tool) }))), list: () => Effect.succeed([]) }),
+    tool: withQuiet("tool", { hook: (name: string, fn: any) => Effect.sync(() => void on(`tool.${name}`, fn)), transform: (fn: any) => Effect.sync(() => void fn(withQuiet("tool.editor", { add: (tool: any) => void tools.set(tool.name, tool) }))), list: () => Effect.succeed([]) }),
     agent: withQuiet("agent", { get: () => Effect.succeed(null), list: () => Effect.succeed([]) }),
     model: withQuiet("model", { list: () => Effect.succeed(null) }),
     event: withQuiet("event", { subscribe: () => Stream.empty }),
     storage: { get: (key: string) => Effect.sync(() => storage.get(key)), set: (key: string, value: unknown) => Effect.sync(() => void storage.set(key, value)) },
     session: withQuiet("session", {
+      hook: (name: string, fn: any) => Effect.sync(() => void on(`session.${name}`, fn)),
       get: session,
       list: () => Effect.succeed([]),
-      context: () => Effect.succeed([]),
+      context: () => Effect.succeed([{ id: "m1", type: "user", text: ORDER }]),
       create: () => Effect.sync(() => ({ id: `ses_advisor_${root}` })),
       prompt: (input: any) =>
         Effect.sync(() => {
           prompts.push(input.text)
           const requestID = /req_[\w-]+/.exec(input.text)?.[0]
-          if (requestID) void Effect.runPromise(tools.get(AGENT.ADVISOR_TOOL_NAME).execute({ requestID, ...state.answer })).catch(() => {})
+          if (requestID) void Effect.runPromise(tools.get(AGENT.ADVISOR_TOOL_NAME).execute({ requestID, quote: ORDER, ...state.answer })).catch(() => {})
         }),
     }),
   })
@@ -121,6 +129,10 @@ async function host(config: Record<string, unknown> = {}) {
   return {
     hooks,
     prompts,
+    /** Runs the other hooks of that name, as OpenCode does. */
+    async fire(name: string, event: any) {
+      for (const [at, fn] of others) if (at === name) await Effect.runPromise(fn(event))
+    },
     storage,
     key: `project:p${root}`,
     root,
@@ -179,6 +191,15 @@ say("\n## The chain of index.ts")
   h.answer({ decision: "defer", reason: "ask them" })
   const deferred = await h.call("build", "shell", ["truncate -s 0 third"])
   check("and the person when it defers", deferred.effect === "ask" && /ask them/.test(deferred.message))
+
+  await h.fire("session.prompt", { sessionID: h.root, messageID: "msg_wired", prompt: { text: "sigue" } })
+  check("index.ts registers the ledger of typed messages", newestPrompt(h.root)?.messageID === "msg_wired")
+  const url = "http://localhost:4096/"
+  const click = () => h.call("build", "browse_click", ["*"], "allow", { metadata: { input: { uid: "e1" } } })
+  const elsewhere = await click()
+  await h.fire("tool.execute.after", { sessionID: h.root, tool: "browse_navigate", input: { url }, status: "completed", result: { content: "ok" } })
+  const onPage = await click()
+  check("… and follows the browser to OpenCode's own page", elsewhere.effect === "allow" && onPage.mark?.id === "opencode-api", [elsewhere, onPage])
   await h.close()
 }
 
@@ -214,12 +235,13 @@ for (const incoming of ["allow", "ask"]) {
   const file = GRANTS.grantsFile(h.key)
   GRANTS.mutateGrantFile(file, h.key, () => [
     grant("a", "shell", "truncate -s 0 advised", "advisor"),
+    grant("e", "external_directory", "/srv/advised/*", "advisor"),
     grant("b", "shell", "truncate -s 0 mine", "user"),
     grant("c", "external_directory", "/srv/tree/*", "user"),
     grant("d", "webfetch", "https://e.example/*", "user", { methods: ["POST"] }),
   ], now)
   const effect = async (action: string, resource: string | string[], metadata?: Record<string, unknown>) => (await h.call("build", action, [resource].flat(), incoming, metadata ? { metadata } : {})).effect
-  check("a stored grant of the advisor does not", (await effect("shell", "truncate -s 0 advised")) === "ask")
+  check("a stored grant of the advisor does not", (await effect("shell", "truncate -s 0 advised")) === "ask" && (await effect("external_directory", "/srv/advised/*")) === "ask")
   check("the profile (`grants.allow`) does not", (await effect("shell", "truncate -s 0 listed")) === "ask" && (await effect("external_directory", "/srv/listed/*")) === "ask")
   check("the person's grant for this very command does", (await effect("shell", "truncate -s 0 mine")) === "allow")
   check("…and for this very folder, not for one inside it, alone or together", (await effect("external_directory", "/srv/tree/*")) === "allow" && (await effect("external_directory", "/srv/tree/sub/*")) === "ask" && (await effect("external_directory", ["/srv/tree/*", "/srv/tree/sub/*"])) === "ask")
@@ -231,9 +253,10 @@ for (const incoming of ["allow", "ask"]) {
   const g = await host({ grants: { allow: [{ action: "shell", pattern: "truncate -s 0 listed" }] } })
   g.answer({ decision: "defer" })
   const gfile = GRANTS.grantsFile(g.key)
-  GRANTS.mutateGrantFile(gfile, g.key, () => [grant("a", "shell", "truncate -s 0 advised", "advisor"), grant("c", "external_directory", "/srv/tree/*", "user")], now)
+  GRANTS.mutateGrantFile(gfile, g.key, () => [grant("a", "shell", "truncate -s 0 advised", "advisor"), grant("e", "external_directory", "/srv/advised/*", "advisor"), grant("c", "external_directory", "/srv/tree/*", "user")], now)
   const other = async (action: string, resource: string) => (await g.call("build", action, [resource], incoming)).effect
-  check("(with `advisor` the same grants and profile do answer, so the test can fail)", (await other("shell", "truncate -s 0 advised")) === "allow" && (await other("shell", "truncate -s 0 listed")) === "allow" && (await other("external_directory", "/srv/tree/sub/*")) === "allow")
+  check("(with `advisor` the same grants and profile do answer, so the test can fail)", (await other("external_directory", "/srv/advised/*")) === "allow" && (await other("shell", "truncate -s 0 listed")) === "allow" && (await other("external_directory", "/srv/tree/sub/*")) === "allow")
+  check("the advisor's grant for a call that needs the person's words answers in no mode", (await other("shell", "truncate -s 0 advised")) === "ask")
   await g.close()
 }
 
@@ -267,9 +290,9 @@ say("\n## An allow for what goes out or reads secrets is for one call")
   check("a grant the advisor made before the class was on does not answer", h.prompts.length === before + 1)
   const mine = await h.call("build", "shell", ["cargo publish -p mine"])
   check("the person's does", mine.effect === "allow" && h.prompts.length === before + 1)
-  await h.call("build", "shell", ["truncate -s 0 alone"])
-  await h.call("build", "shell", ["truncate -s 0 alone"])
-  check("(another class is still remembered, so the test can fail)", h.storage.get("apex:advisor:cache") !== undefined && h.prompts.length === before + 2 && stored().includes("truncate -s 0 alone"), stored())
+  await h.call("build", "external_directory", ["/srv/alone/*"])
+  await h.call("build", "external_directory", ["/srv/alone/*"])
+  check("(another class is still remembered, so the test can fail)", h.storage.get("apex:advisor:cache") !== undefined && h.prompts.length === before + 2 && stored().includes("/srv/alone/*"), stored())
   await h.close()
 }
 

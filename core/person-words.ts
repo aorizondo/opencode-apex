@@ -4,14 +4,13 @@
  * OpenCode gives a prompt typed by the person and one sent by a plugin, an automation, another agent or an API call the same
  * type (`user`), and it adds no mark of its own to tell them apart: the server stores `metadata` as the sender gave it, and a
  * plugin's `session.prompt` hook may rewrite it (OpenCode 2.7.0, packages/core/src/session/prompt.ts). So a message counts as
- * the person's only with a positive mark. One with no mark at all may be his or not: it is `unmarked`, so learning may propose from
- * it and never save from it alone. One with another sender's mark is somebody else's:
+ * the person's only when the window it was typed in vouches for it. One nobody vouches for may be his or not: it is `unmarked`, so
+ * learning may propose from it and never save from it alone. One with another sender's mark is somebody else's:
  *
- *   1. Metadata. Desktop (and Web, its build) writes `agent` and `model` with the choice the prompt was sent with, and
- *      `displayText`, `comments` and `attachments` when the prompt quotes or attaches something
- *      (packages/desktop/crates/opencode-kit/src/prompt.rs). A message with one of MARKS and no key outside TYPED_META is the
- *      person's. The mark is not proof: any caller can write the same keys. The terminal client and `opencode run` send no
- *      metadata at all, so what he types there is unmarked.
+ *   1. The ledger of typed messages (core/typed-ledger.ts), which the caller asks. Metadata is no mark: Desktop writes `agent` and
+ *      `model` only when the choice changes and `displayText`, `comments` and `attachments` only when the prompt quotes or attaches something
+ *      (packages/desktop/crates/opencode-kit/src/prompt.rs), and any caller can write the same keys. A key outside TYPED_META does tell
+ *      that another program sent it.
  *      `comments[].text` is the quoted passage, `comments[].comment` his answer to it, and `displayText` what he typed in the box.
  *   2. Marked or not, the text still gives away what is not his: the marks of MACHINE_TEXT, the live transcript of a call
  *      (`[Voice delta]`, with `User:` and `Voice:` turns), apex's call requests (`[Voice call]`) without the transcription note.
@@ -30,10 +29,8 @@ export interface Said {
   readonly quoted?: boolean
 }
 
-/** Metadata keys Desktop writes on a message the person typed. */
+/** Metadata keys Desktop may write on a message the person typed. */
 const TYPED_META: ReadonlySet<string> = new Set(["agent", "model", "attachments", "comments", "displayText"])
-/** The keys that mark it: at least one must be there. */
-const MARKS: readonly string[] = ["agent", "model", "displayText"]
 
 /** Text that plugins (and older hosts) send as a user message. */
 const MACHINE_TEXT =
@@ -92,7 +89,7 @@ function typed(text: string, who: Said["who"]): Said[] {
 
 /**
  * The live transcript of a call: each turn belongs to whoever spoke it; text before the first turn is nobody's. The caller's turns
- * are `unmarked` even beside Desktop's keys: a program wrote the transcript, he typed none of it.
+ * are always `unmarked`: a program wrote the transcript, he typed none of it.
  */
 function voiceDelta(text: string): Said[] {
   let who: Said["who"] = "other"
@@ -109,15 +106,20 @@ export function unknownMetaKeys(metadata: unknown): string[] {
   return isRecord(metadata) ? Object.keys(metadata).filter((key) => !TYPED_META.has(key)) : []
 }
 
-/** Does the message carry the mark of a client the person types in, and nothing else? */
-export function typedMark(metadata: unknown): boolean {
-  return isRecord(metadata) && unknownMetaKeys(metadata).length === 0 && MARKS.some((key) => metadata[key] !== undefined)
+/**
+ * May the person have sent this message? No only when its mark or its text shows that a program did. A message that is nothing but a quote
+ * or a file is still his. It says nothing about authority: words that authorise are those `whoSaid` gives to `person`.
+ */
+export function maybeTheirs(message: { readonly metadata?: unknown }, text: string): boolean {
+  if (unknownMetaKeys(message.metadata).length > 0) return false
+  const parts = whoSaid(message, text)
+  return parts.length === 0 || parts.some((part) => part.who !== "other" || part.quoted === true)
 }
 
-/** Splits a user message into stretches, in order. `message` needs only its `metadata`. */
-export function whoSaid(message: { readonly metadata?: unknown }, text: string): Said[] {
+/** Splits a user message into stretches, in order. `message` needs only its `metadata`. `typedByPerson`: the ledger says that he typed it. */
+export function whoSaid(message: { readonly metadata?: unknown }, text: string, typedByPerson = false): Said[] {
   if (unknownMetaKeys(message.metadata).length > 0 || MACHINE_TEXT.test(text)) return joined([other(text)])
-  const who = typedMark(message.metadata) ? "person" : "unmarked"
+  const who = typedByPerson ? "person" : "unmarked"
   const meta = isRecord(message.metadata) ? message.metadata : {}
   if (VOICE_DELTA.test(text)) return joined(voiceDelta(text))
   if (VOICE_CALL.test(text)) {

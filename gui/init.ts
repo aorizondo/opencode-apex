@@ -4,6 +4,7 @@
  *   - gui/cred.ts: the credential card above the composer (slot `composer.before`); its header has the protocol.
  *   - gui/language.ts: tells the server which language this window reads (core/language.ts).
  *   - gui/presence.ts: reports the session this window shows and whether it is in use (core/ui-presence.ts).
+ *   - gui/typed.ts: tells the server which messages the person sent from this window (core/typed-ledger.ts).
  *   - gui/settings.ts: the apex settings page (W2).
  *   - gui/plan-panel.ts: the plan panel with list, compact and Gantt views (W3).
  *   - gui/voice.ts: the voice strip above the composer (V1).
@@ -28,6 +29,7 @@ import { attachLanguage } from "./language"
 import { attachPresence } from "./presence"
 import { useHostFormats } from "./i18n"
 import { attachSettings } from "./settings"
+import { attachTyped } from "./typed"
 import { attachVoice } from "./voice"
 import { attachWorkbenchPanel } from "./wb-panel"
 import { say, type WorkbenchKey } from "./workbench-text"
@@ -73,6 +75,7 @@ export default plugin.defineWindow((ctx) => {
   guarded(failures, "language", "init.part.language", () => attachLanguage(ctx))
   guarded(failures, "credentials", "init.part.credentials", () => attachCred(ctx))
   guarded(failures, "presence", "init.part.presence", () => attachPresence(ctx))
+  guarded(failures, "typed messages", "init.part.typed", () => attachTyped(ctx))
   guarded(failures, "settings", "init.part.settings", () => attachSettings(ctx))
   guarded(failures, "plan panel", "init.part.plan", () => attachPlanPanel(ctx))
   guarded(failures, "machines panel", "init.part.machines", () => attachMachinesPanel(ctx))

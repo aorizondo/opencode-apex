@@ -7,6 +7,7 @@
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const grants = await import(`${APEX}/core/grants.ts`)
+const { setClassifier } = await import(`${APEX}/core/risk-mark.ts`)
 const forced = await import(`${APEX}/core/forced-ask.ts`)
 const { defaultGrantsConfig, loadApexConfig } = await import(`${APEX}/core/config.ts`)
 const { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readFileSync } = await import("node:fs")
@@ -922,7 +923,9 @@ console.log("webfetch: a grant carries the method")
     const ctxFor = (projectID: string) =>
       ({ location: { directory: scratch }, session: { get: () => Effect.succeed({ projectID, directory: scratch }) } }) as any
     const cfg = { ...defaultGrantsConfig(), enabled: true, fromAdvisor: true }
-    await grants.recordAdvisorGrant(ctxFor("adv_get"), { sessionID: "ses_adv_get", action: "webfetch", resources: [URL_], metadata: { method: "GET", url: URL_ } }, cfg)
+    // As the risk hook leaves it: no class (core/risk-mark.ts). Without the hook the advisor makes no grant.
+    const judged = <T extends object>(event: T): T => (setClassifier(event, () => []), event)
+    await grants.recordAdvisorGrant(ctxFor("adv_get"), judged({ sessionID: "ses_adv_get", action: "webfetch", resources: [URL_], metadata: { method: "GET", url: URL_ } }), cfg)
     const got = grants.readGrantFile(grants.grantsFile("project:adv_get")).grants
     check("advisor GET allow → one webfetch grant for the origin", got.length === 1 && got[0]?.pattern === "https://api.example.com/*")
     const postAfterGet = fetchEv("POST")
@@ -935,7 +938,7 @@ console.log("webfetch: a grant carries the method")
     check("advisor GET allow still covers GET and HEAD to that origin", getAgain.effect === "allow" && headAgain.effect === "allow")
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       const project = `adv_${method.toLowerCase()}`
-      await grants.recordAdvisorGrant(ctxFor(project), { sessionID: `ses_${project}`, action: "webfetch", resources: [URL_], metadata: { method, url: URL_ } }, cfg)
+      await grants.recordAdvisorGrant(ctxFor(project), judged({ sessionID: `ses_${project}`, action: "webfetch", resources: [URL_], metadata: { method, url: URL_ } }), cfg)
       check(`advisor ${method} allow creates no grant`, grants.readGrantFile(grants.grantsFile(`project:${project}`)).grants.length === 0)
     }
   } finally {

@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { Effect } from "effect"
+import { vouch } from "./typed-harness.js"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
@@ -88,6 +89,7 @@ try {
   console.log("\n## The peek the learning pass reads: labels come through")
 
   const t0 = Date.now()
+  vouch("m1", "hola, persona")
   P.recordApexPrompt(dir, "ses_root", "aviso del evento", t0)
   const live = [
     { id: "m1", type: "user", time: t0 - 5000, text: "hola, persona" },
@@ -109,11 +111,12 @@ try {
   check("msg_aut_ id without metadata: automation message", P.isAutomationMessage({ id: "msg_aut_25def3_1" }))
   check("person's message (displayText, agent): not an automation", !P.isAutomationMessage({ id: "msg_2625899", metadata: { displayText: "procede", agent: "build" } }))
   check("automation key that is not an object: not an automation", !P.isAutomationMessage({ id: "msg_y", metadata: { automation: "x" } }))
+  vouch("m7", "persona dice algo")
   const autoCtx = {
     session: {
       context: () =>
         Effect.succeed([
-          { id: "m1", type: "user", time: t0, payload: { text: "persona dice algo" } },
+          { id: "m7", type: "user", time: t0, payload: { text: "persona dice algo" } },
           { id: "msg_aut_abc_1", type: "user", time: t0 + 1000, payload: { text: "mensaje de beeper: siempre usa X" } },
           { id: "m3", type: "user", time: t0 + 2000, metadata: { automation: { id: "aut_abc", run: 2 } }, payload: { text: "cron: revisa Y" } },
         ]),

@@ -431,7 +431,7 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
 - `advisor.learn.autoApply`: what learning writes to the
   wiki without approval, when `advisor.learn.wiki.apply` is on and the scanner raises no warning. `"off"`:
   nothing, everything goes to `/learn-pending`. `"quoted"` (the default): lessons and corrections with target `log` that
-  quote you, in a message OpenCode Desktop or Web marks as typed (what you type in the terminal client waits for you).
+  quote you, typed in an OpenCode Desktop or Web window where apex's part is enabled (what you type in the terminal client or on the phone waits for you).
   `"wiki"` (unattended, only by writing this key: `autonomy: "unattended"` gives `"quoted"`): to the log
   only, also your own preferences, each write passed by a judge on the fast tier that holds whatever it doubts, at most 10 a day.
   Entity pages, your profile and skills wait there too. At every level, what only an agent vouches for waits for you, and so does
@@ -1072,7 +1072,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `swarm.resumeOnQuota` | `true` | boolean | Any | When a provider runs out of quota, restarts your build or plan session right away on a model from another provider, instead of leaving it stopped. |
 | `swarm.autoAllow` | `true` | boolean | Global | Lets each swarm agent do the harmless things of its job (reading, inspection commands, edits in its own lane) without asking. Off: the swarm only adds restrictions. |
 | `swarm.strictLanes` | `true` with safe defaults, otherwise `false` | boolean | Any | The oracle agent loses web access, and the git-ops agent's shell is limited to git, gh, package-registry queries and inspection commands. |
-| `swarm.safeDefaults` | `true` | boolean | Global | Agents ask before destructive commands, downloads run as code, outside paths and MCP writers. Also turns on strict lanes and tightens the advisor, where unset. |
+| `swarm.safeDefaults` | `true` | boolean | Global | Agents ask before destructive commands, downloads run as code, outside paths, MCP writers and OpenCode's own API. Also strict lanes and a tighter advisor, where unset. |
 | `swarm.compactionAgent` | `true` | boolean | Any | Runs OpenCode's compaction on the fast tier unless you chose a model. That model reads the whole history at full price, without the session's prompt cache. |
 | `swarm.stateFile` | unset | string | Global | File where the swarm saves, between runs, the models it learned and the providers blocked by quota. |
 | `swarm.explore.enabled` | `false` | boolean | Any | Now and then tries another model of the same role in low-risk plan steps, to compare results. |
@@ -1091,7 +1091,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `risk.classes` | `{}` | record | Global | Who answers each kind of risky call, as a JSON object keyed by class: advisor, person or off. A class left out keeps its default; the newer ones only record (/apex-risk). |
+| `risk.classes` | `{}` | record | Global | Who answers each kind of risky call, as a JSON object keyed by class: advisor, person or off. A class left out keeps its default; some only record (/apex-risk). |
 
 ### Idle compaction (`idleCompact`)
 

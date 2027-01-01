@@ -25,7 +25,7 @@ check("only unknown actions and nothing to say is no answer", parseButler('{"say
 check("a permission needs a real boolean", parseButler('{"say":"x","do":[{"type":"permission","id":"p","allow":"yes"}]}')?.actions.length === 0)
 for (const words of ["Sí", "sí, dale", "Vale.", "ok", "Claro, hazlo", "yes, go ahead", "Permítelo"]) check(`yes: ${words}`, isYes(words))
 for (const words of ["No", "sí, pero no lo borres", "espera", "¿qué es eso?", "siguiente", "no, dale al otro", "don't", "sigue con lo otro", ""]) check(`not a yes: ${words}`, !isYes(words))
-check("recent conversation", recentOf([{ type: "user", text: "hola" }, { type: "assistant", content: [{ type: "reasoning", text: "z" }, { type: "text", text: "qué tal" }] }]) === "person: hola\nagent: qué tal")
+check("recent conversation", recentOf([{ type: "user", text: "hola" }, { type: "assistant", content: [{ type: "reasoning", text: "z" }, { type: "text", text: "qué tal" }] }], 6, () => true) === "person: hola\nagent: qué tal")
 
 /** A server whose model answers what the test queued. */
 function rig(replies: Array<string | null>, over: Partial<ButlerServer> = {}, reviewMs?: number) {

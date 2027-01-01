@@ -22,6 +22,8 @@ import { advisorCandidates, chooseAdvisorModel } from "./advisor-failover.js"
 import { wasForced } from "./forced-ask.js"
 import { ensureHelperDirectory, helpersDirectory } from "./helper-dir.js"
 import { defaultStateFile, readState } from "./model-tiers.js"
+import { noteApexReply } from "./own-answers.js"
+import { typedPredicate } from "./typed-ledger.js"
 import { serverJson, type ServerJson } from "./ui-server.js"
 import { callHooks, type CallHooks, type CallMemoryInput } from "./voice-call-hooks.js"
 import { messagesOf, progressOf, settled } from "./voice/call.js"
@@ -340,7 +342,7 @@ export function createButler(deps: ButlerDeps, origin: { sessionID: string; dire
     ])
     const title = info?.title ?? ""
     if (origin.sessionID !== "") board.set(origin.sessionID, { id: origin.sessionID, title, state: "idle", task: "" })
-    await ask(openingOf({ sessionID: origin.sessionID, title, directory: info?.directory || origin.directory, recent: recentOf(messagesOf(messages)), others: others.filter((line) => !line.startsWith(`${origin.sessionID} `)).slice(0, 8), projects: projects.slice(0, 10), memory }, lang, scope, lists[scope]))
+    await ask(openingOf({ sessionID: origin.sessionID, title, directory: info?.directory || origin.directory, recent: recentIn(messages), others: others.filter((line) => !line.startsWith(`${origin.sessionID} `)).slice(0, 8), projects: projects.slice(0, 10), memory }, lang, scope, lists[scope]))
   }).catch(() => undefined)
 
   /** The session of the call or one of its subagents. */
@@ -384,7 +386,7 @@ export function createButler(deps: ButlerDeps, origin: { sessionID: string; dire
     const [others, projects, recent] = await Promise.all([
       to === "global" ? soft(() => listed("", 9), [], OPENING_EXTRA_MS) : [],
       to === "global" ? soft(server.projects && (() => server.projects!("")), [], OPENING_EXTRA_MS) : [],
-      to === "session" ? soft(async () => recentOf(messagesOf(await server.messages(home.sessionID))), "", OPENING_EXTRA_MS) : "",
+      to === "session" ? soft(async () => recentIn(await server.messages(home.sessionID)), "", OPENING_EXTRA_MS) : "",
     ])
     news.push(movedOf(to, lists[to], { ...home, title, recent, others: others.filter((line) => !line.startsWith(`${home.sessionID} `)).slice(0, 8), projects: projects.slice(0, 10) }))
     record.push(to === "global" ? "the call went global" : `the call stayed in the session ${clipLine(title, 60) || home.sessionID}`)
@@ -510,7 +512,7 @@ export function createButler(deps: ButlerDeps, origin: { sessionID: string; dire
         if (full()) return FULL
         const active = await server.active()
         if (active === null) return { line: "[failed] it is not possible to know what is running", look: true }
-        if (!active.has(target)) return { line: `[session ${target}] not working now\n${recentOf(messagesOf(await server.messages(target)), 3) || "(empty)"}`, look: true }
+        if (!active.has(target)) return { line: `[session ${target}] not working now\n${recentIn(await server.messages(target), 3) || "(empty)"}`, look: true }
         return { line: `[done] following ${target}`, sent: working({ sessionID: target, directory: info.directory || home.directory, title: info.title, text: "", watch: true }) }
       }
       case "new_session": {
@@ -547,7 +549,7 @@ export function createButler(deps: ButlerDeps, origin: { sessionID: string; dire
         return { line: `[memory] ${found ? `(data)\n${found}` : "nothing found"}`, look: true }
       }
       case "look":
-        return { line: `[session ${target}] ${(await server.active())?.has(target) ? "working" : "not working"}\n${recentOf(messagesOf(await server.messages(target)), 4) || "(empty)"}`, look: true }
+        return { line: `[session ${target}] ${(await server.active())?.has(target) ? "working" : "not working"}\n${recentIn(await server.messages(target), 4) || "(empty)"}`, look: true }
       case "stop":
         return (await server.stop(target)) ? { line: `[done] ${target} was stopped` } : { line: `[failed] ${target} was not running` , look: true }
       case "permission": {
@@ -980,6 +982,9 @@ export function projectLines(body: unknown, query: string, max = 10): string[] {
     .map((p) => p.line)
 }
 
+/** The last things said in a session, from OpenCode's answer, with what the person typed told apart. */
+const recentIn = (body: unknown, max?: number): string => recentOf(messagesOf(body), max, typedPredicate())
+
 export function liveButlerServer(model: () => string | readonly string[] | undefined, json: (directory: string) => ServerJson = serverJson, hooks: () => CallHooks = callHooks, agent: () => string | undefined = () => undefined, forcedOnScreen: () => boolean = () => false): ButlerServer {
   const home = helpersDirectory()
   const call = json(home)
@@ -1080,8 +1085,11 @@ export function liveButlerServer(model: () => string | readonly string[] | undef
       })
     },
     questions: async (sessionID) => (await waiting("/api/form", sessionID)).map((f) => ({ id: text(f.id), sessionID: text(f.sessionID), line: questionLine(f) })),
-    allow: async (sessionID, id, allow) =>
-      ok(await call("POST", `${path(sessionID)}/permission/${encodeURIComponent(id)}/reply`, { decision: allow ? "once" : "reject", ...(allow ? {} : { message: "The person said no on the voice call." }) })),
+    async allow(sessionID, id, allow) {
+      // The call answers, not the person's click: the advisor must not take it for one (core/own-answers.ts).
+      noteApexReply(id)
+      return ok(await call("POST", `${path(sessionID)}/permission/${encodeURIComponent(id)}/reply`, { decision: allow ? "once" : "reject", ...(allow ? {} : { message: "The person said no on the voice call." }) }))
+    },
     answer: async (sessionID, id, answer) => ok(await call("POST", `${path(sessionID)}/form/${encodeURIComponent(id)}/reply`, { answer })),
     async create(input) {
       const reply = await call("POST", "/api/session", { title: input.title, location: { directory: input.directory }, ...(input.model ? { model: modelRef(input.model) } : {}) })

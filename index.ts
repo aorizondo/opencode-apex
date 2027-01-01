@@ -61,6 +61,8 @@ import { registerPlanPath } from "./core/plan-path.js"
 import { registerNotes } from "./core/notes.js"
 import { register as registerGuard, createDefaultGuardConfig, reportToolVisible, type GuardConfigShape } from "./guard.js"
 import { registerHelperLock } from "./core/helper-lock.js"
+import { openCodeOrigins, registerOpenCodePage } from "./core/opencode-page.js"
+import { registerTypedLedger } from "./core/typed-ledger.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
@@ -312,6 +314,8 @@ export default Plugin.define({
       // `isolate` (core/compat.ts): a module that cannot register on this OpenCode is turned off with ONE log line and
       // the rest keep working. Not isolated, on purpose: redact, cred and guard. Without them secrets would reach the
       // model or deny rules would stop applying, so a failure there must be loud, not a quiet fail-open.
+      // Before redact and cred, which change a prompt: which messages the person typed (core/typed-ledger.ts).
+      yield* isolate("typed messages", registerTypedLedger(ctx))
       // Always called: with the module off it only sets a lazy redactor for text apex sends out (read-aloud, cred titles).
       yield* registerRedact(ctx, moduleConfigs.redact)
 
@@ -377,12 +381,15 @@ export default Plugin.define({
         Effect.map(parsePersonRules),
         Effect.catch(() => Effect.succeed(NO_PERSON_RULES)),
       )
+      const origins = openCodeOrigins(ctx.location?.directory ?? process.cwd(), validatedConfig.events?.server)
       const risk = yield* createRiskRuntime(ctx, {
         modes: classModes,
         person,
         ownServers: [APEX_MCP_SERVER, AST_GREP_SERVER, CREDENTIAL_USE_SERVER],
         tempDir: opencodeTempDir(),
+        origins,
       })
+      yield* isolate("opencode page", registerOpenCodePage(ctx, origins))
       if (swarmOn) {
         yield* isolate("swarm", registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
