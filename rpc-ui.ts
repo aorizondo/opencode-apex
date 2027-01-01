@@ -347,6 +347,19 @@ const PRESENCE_INPUT = {
   additionalProperties: false,
 }
 
+/** `typed.attest` (core/typed-ledger.ts): a window says that it can, or that the person just sent a text of this length and fingerprint. */
+const TYPED_INPUT = {
+  type: OBJECT,
+  properties: {
+    instance: { type: STRING },
+    sessionID: { type: STRING },
+    length: { type: INTEGER },
+    hash: { type: STRING },
+  },
+  required: ["instance"],
+  additionalProperties: false,
+}
+
 /** `ui.language`: the interface language of a window or terminal (core/language.ts). */
 export const LANGUAGE_INPUT = {
   type: OBJECT,
@@ -406,6 +419,8 @@ export const UI_RPC_DEFINITION = {
     "cred.pending": { input: CRED_PENDING_INPUT, output: ANY },
     /** `{ client, instance, sessionID?, directory?, focused, activeAt }` → `{ status: ok }` o `{ error }`. Presencia de la UI (core/ui-presence.ts): sin valores. */
     "ui.presence": { input: PRESENCE_INPUT, output: ANY },
+    /** `{ instance, sessionID?, length?, hash? }` → `{ status: ok | typed | waiting }` o `{ error }`. Lo que la persona escribió en esta ventana (core/typed-ledger.ts): sin el texto. */
+    "typed.attest": { input: TYPED_INPUT, output: ANY },
     /** `{}` → `{ entries, sections, watcher, files }` (ajustes sin valores; docs/SETTINGS.md). */
     "settings.schema": { input: ANY, output: ANY },
     /** `{ scope? }` → `{ scope, target, entries }`: valor efectivo, origen y solo lectura por ajuste (texto crudo). */

@@ -18,10 +18,14 @@ export interface CallBridge {
   callIcon: (sessionId: string, directory: string) => CallNode | null
   /** The selector Session | Global next to the call button, before and during a call, or null. */
   callMode: (sessionId: string) => ReturnType<typeof ui.segmented> | null
+  /** The composer's toolbar was drawn at least once. OpenCode Web has none on a touch screen (gui/call.ts draws the button elsewhere there). */
+  toolbarDrawn: boolean
+  /** Whether the call button has its own row above the composer, so the toolbar leaves it out. Set by call.ts. */
+  callApart: () => boolean
   /** Changes when the call icon has to look different (voice.ts then adds its slot again). */
   callKey: () => string
 }
 
 export function createCallBridge(): CallBridge {
-  return { stopReading: () => {}, reading: () => false, refresh: () => {}, callActive: () => false, callIcon: () => null, callMode: () => null, callKey: () => "" }
+  return { stopReading: () => {}, reading: () => false, refresh: () => {}, callActive: () => false, callIcon: () => null, callMode: () => null, toolbarDrawn: false, callApart: () => false, callKey: () => "" }
 }

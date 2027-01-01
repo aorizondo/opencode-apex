@@ -15,6 +15,7 @@ export const CONFIG_DOC = new URL("../docs/CONFIG.md", import.meta.url).pathname
 
 /** One line per block: what the block is for, so the page reads without the code. */
 const SECTION_TITLES: Record<string, string> = {
+  risk: "Risk classes",
   autonomy: "Autonomy (one level for all)",
   modules: "Modules (switches)",
   redact: "Redaction",

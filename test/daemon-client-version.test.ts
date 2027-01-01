@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { ensureDaemon } = await import(`${APEX}/core/daemon-client.ts`)
+const { daemonHeldByCall, ensureDaemon } = await import(`${APEX}/core/daemon-client.ts`)
 const { daemonPaths } = await import(`${APEX}/daemon/shared.ts`)
 const { doorStatus } = await import(`${APEX}/core/machines-door-client.ts`)
 
@@ -27,8 +27,8 @@ const exitScript = join(root, "exit.mjs")
 writeFileSync(exitScript, "process.exit(0)\n")
 
 /** A daemon of `version` on loopback, its info written where ensureDaemon reads it. Counts the shutdowns it gets. */
-const fakeDaemon = (version: string, opts: { door?: boolean } = {}) => {
-  const state = { shutdowns: 0 }
+const fakeDaemon = (version: string, opts: { door?: boolean; call?: "running" | "waiting" | "ended" } = {}) => {
+  const state = { shutdowns: 0, asked: [] as string[], call: opts.call }
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -39,6 +39,12 @@ const fakeDaemon = (version: string, opts: { door?: boolean } = {}) => {
         state.shutdowns += 1
         setTimeout(() => server.stop(true), 20)
         return Response.json({ ok: true })
+      }
+      if (state.call && pathname.startsWith("/workbench/voice/call/")) {
+        const action = pathname.split("/").pop()!
+        state.asked.push(action)
+        if (action === "vocab") return Response.json({ ok: state.call === "running" })
+        return Response.json({ snapshot: { phase: state.call === "ended" ? "ended" : "connecting" }, delegations: [] })
       }
       if (pathname === "/v1/machines-door" && opts.door !== false) return Response.json({ state: "running", port: 1, route: null, restarts: 0, lastError: null })
       return Response.json({ error: "not found" }, { status: 404 })
@@ -65,6 +71,20 @@ console.log("2. an older daemon and a start (spawn true): replaced as before")
   const error = await ensureDaemon({ version: "0.8.0", spawn: true, paths, script: exitScript, startTimeoutMs: 1000 }).catch((cause: unknown) => cause)
   check("the older daemon got its shutdown", older.state.shutdowns === 1, older.state)
   check("the replacement did not come up (its script exits), so the start reports it", error instanceof Error && /did not start/.test(error.message), error)
+  older.close()
+}
+
+console.log("2b. an older daemon that holds a voice call, maybe of another OpenCode")
+for (const call of ["running", "waiting"] as const) {
+  const older = fakeDaemon("0.7.0", { call })
+  const client = await ensureDaemon({ version: "0.8.0", spawn: true, paths, script: exitScript, startTimeoutMs: 1000 })
+  check(`a call ${call}: it is not cut, the older daemon serves`, older.state.shutdowns === 0 && client?.info.port === older.server.port, older.state)
+  check("it says it is held", await daemonHeldByCall("0.8.0", paths))
+  check("the requests of a running call are not taken from the window that follows it", call !== "running" || !older.state.asked.includes("state"), older.state.asked)
+  older.state.call = "ended"
+  check("hung up: no longer", !(await daemonHeldByCall("0.8.0", paths)))
+  await ensureDaemon({ version: "0.8.0", spawn: true, paths, script: exitScript, startTimeoutMs: 1000 }).catch(() => undefined)
+  check("and it is replaced", older.state.shutdowns === 1, older.state)
   older.close()
 }
 

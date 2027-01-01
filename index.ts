@@ -40,6 +40,8 @@ import { register as registerCred, createDefaultCredConfig, type CredConfig } fr
 import { setRegisteredCredFile } from "./core/cred-store.js"
 import { register as registerExtras, registerCredentialUseGuard, AST_GREP_SERVER, CREDENTIAL_USE_SERVER } from "./extras.js"
 import { withSafeSettings } from "./core/safe-defaults.js"
+import { createRiskRuntime, registerRiskHook, riskModes, unknownRiskClasses } from "./core/risk-classes.js"
+import { registerRiskCommand } from "./core/risk-command.js"
 import { withAutonomy } from "./core/autonomy.js"
 import { parsePersonRules, readPersonConfigDocs, NO_PERSON_RULES } from "./core/person-rules.js"
 import { register as registerAgentRequest } from "./agent-request.js"
@@ -59,6 +61,8 @@ import { registerPlanPath } from "./core/plan-path.js"
 import { registerNotes } from "./core/notes.js"
 import { register as registerGuard, createDefaultGuardConfig, reportToolVisible, type GuardConfigShape } from "./guard.js"
 import { registerHelperLock } from "./core/helper-lock.js"
+import { openCodeOrigins, registerOpenCodePage } from "./core/opencode-page.js"
+import { registerTypedLedger } from "./core/typed-ledger.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
@@ -75,7 +79,7 @@ import { registerQuietPush } from "./core/quiet-sessions.js"
 import { setVoiceApproval } from "./core/wb-voice-rpc.js"
 import { setEmbedApproval } from "./core/embed-consent.js"
 import { compatibilityWarnings, failedFeatures, isolate } from "./core/compat.js"
-import { registerTempAccess } from "./core/temp-access.js"
+import { opencodeTempDir, registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { registerProjectIdMigration } from "./core/project-id-migrate.js"
 import { defaultGrantsConfig } from "./core/config.js"
@@ -106,7 +110,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.5.7"
+const VERSION = "2.5.11"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -310,6 +314,8 @@ export default Plugin.define({
       // `isolate` (core/compat.ts): a module that cannot register on this OpenCode is turned off with ONE log line and
       // the rest keep working. Not isolated, on purpose: redact, cred and guard. Without them secrets would reach the
       // model or deny rules would stop applying, so a failure there must be loud, not a quiet fail-open.
+      // Before redact and cred, which change a prompt: which messages the person typed (core/typed-ledger.ts).
+      yield* isolate("typed messages", registerTypedLedger(ctx))
       // Always called: with the module off it only sets a lazy redactor for text apex sends out (read-aloud, cred titles).
       yield* registerRedact(ctx, moduleConfigs.redact)
 
@@ -366,17 +372,28 @@ export default Plugin.define({
       // Activado por defecto desde 1.6.0; `"modules": { "swarm": false }` lo apaga.
       // On by default since 2.0; `"modules": { "plan": false }` turns it off.
       const planOn = validatedConfig.modules?.plan ?? true
+      // Risk classes (core/risk-classes.ts): on with the swarm off too. The person's own permission rules are read once, here
+      // (core/person-rules.ts). Not isolated: without them destructive commands would run unasked, so a failure must be loud.
+      const classModes = riskModes(validatedConfig)
+      const unknownClasses = unknownRiskClasses(validatedConfig)
+      if (unknownClasses.length > 0) yield* Effect.logWarning(`[apex.risk] risk.classes names no class of apex: ${unknownClasses.join(", ")}; ignored`)
+      const person = yield* Effect.tryPromise(() => readPersonConfigDocs({ home })).pipe(
+        Effect.map(parsePersonRules),
+        Effect.catch(() => Effect.succeed(NO_PERSON_RULES)),
+      )
+      const origins = openCodeOrigins(ctx.location?.directory ?? process.cwd(), validatedConfig.events?.server)
+      const risk = yield* createRiskRuntime(ctx, {
+        modes: classModes,
+        person,
+        ownServers: [APEX_MCP_SERVER, AST_GREP_SERVER, CREDENTIAL_USE_SERVER],
+        tempDir: opencodeTempDir(),
+        origins,
+      })
+      yield* isolate("opencode page", registerOpenCodePage(ctx, origins))
       if (swarmOn) {
-        // The person's own permission rules, read once and only for the safe defaults (core/person-rules.ts).
-        const person = validatedConfig.swarm?.safeDefaults
-          ? yield* Effect.tryPromise(() => readPersonConfigDocs({ home })).pipe(
-              Effect.map(parsePersonRules),
-              Effect.catch(() => Effect.succeed(NO_PERSON_RULES)),
-            )
-          : NO_PERSON_RULES
         yield* isolate("swarm", registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
-          safe: { person, ownServers: [APEX_MCP_SERVER, AST_GREP_SERVER, CREDENTIAL_USE_SERVER] },
+          risk,
           modules: {
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
@@ -396,6 +413,10 @@ export default Plugin.define({
           }),
         }))
       }
+
+      // After the role policy (so an `autoAllow` lift cannot undo it) and before the guard, temp access, grants and advisor.
+      yield* registerRiskHook(ctx, risk)
+      yield* isolate("risk command", registerRiskCommand(ctx, classModes))
 
       // Plan task list, kept by apex from delegations (docs/design/PLAN.md). On by default since 2.0.
       // Independent of swarm: without it, the tools exist but nobody marks [step N] unless the agent does.

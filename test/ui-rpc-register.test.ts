@@ -171,6 +171,11 @@ console.log("\n[workbench methods: the switch is off by default, so every method
   // Presence (core/ui-presence.ts): answers a fixed reply for input that parses; not gated.
   const presence = await run("ui.presence", {})
   check("ui.presence is not gated", presence?.code !== "disabled", presence)
+  const hello = await run("typed.attest", { instance: "window-1" })
+  const typed = await run("typed.attest", { instance: "window-1", sessionID: "ses_1", length: 4, hash: "ab" })
+  await run("ui.presence", { client: "web", instance: "window-1", sessionID: "ses_1", focused: true, activeAt: 1 })
+  const known = await run("typed.attest", { instance: "window-1", sessionID: "ses_1", length: 4, hash: "ab" })
+  check("typed.attest: not gated, and only a window that reports its presence vouches for a message", hello.status === "ok" && typed.error === "unknown window" && known.status === "waiting", [hello, typed, known])
 }
 
 console.log("\n[cred.pending: declared with directory required, answers the open requests of a directory]")

@@ -3,14 +3,15 @@
  * End-to-end check of a call in the browser: an isolated OpenCode with this checkout as its plugin, the voice gateway with its mock backend
  * (nothing leaves this computer), a reverse proxy with a path as docs/WORKBENCH.md describes, and a headless Chromium with a fake microphone.
  *
- *   npm run build && CHROMIUM_BIN=/usr/bin/chromium GATEWAY_DIR=<acp-openai-gateway>/voice bun scripts/web-call-e2e.ts [--shots <folder>] [--headed]
+ *   npm run build && CHROMIUM_BIN=/usr/bin/chromium GATEWAY_DIR=<acp-openai-gateway>/voice bun scripts/web-call-e2e.ts [--shots <folder>] [--headed] [--only page|room]
  *
- * `--headed` shows the browser on $DISPLAY (an Xvfb will do).
+ * `--headed` shows the browser on $DISPLAY (an Xvfb will do). `--only`: half of it, when a run may not take long (each is under five minutes).
  *
  * It asks for a call as the window does (`call.start` with `web`), opens the page, presses Start, talks, waits for the session to do what was
  * asked, uses the floating window, and hangs up. Then it does the same from OpenCode Web itself, with the real button: the call moves to its small
- * window, OpenCode is in front again, nobody talks, and the call asks twice before it hangs up. Skipped (exit 0) without a Chromium or the gateway. Every text it prints is cut at 200
- * characters, and no token, password or SDP is printed.
+ * window, OpenCode is in front again, nobody talks, and the call asks twice before it hangs up. Last (`room`), OpenCode Web with the call in a bar, entered by the usual address: a call that goes
+ * on while OpenCode navigates and reloads, the tab when the bar cannot make it, and a phone. Skipped (exit 0) without a Chromium or the gateway. Every
+ * text it prints is cut at 200 characters, and no token, password or SDP is printed.
  */
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -30,6 +31,8 @@ if (!existsSync(CHROMIUM) || !existsSync(join(GATEWAY, "src/live/server.js")) ||
 const HEADED = process.argv.includes("--headed")
 /** Of this run: long enough for the call to do its work, short enough to wait for. */
 const SILENCE_S = 10
+const onlyAt = process.argv.indexOf("--only")
+const ONLY = onlyAt >= 0 ? process.argv[onlyAt + 1] : undefined
 const shotsAt = process.argv.indexOf("--shots")
 const SHOTS = shotsAt >= 0 ? resolve(process.argv[shotsAt + 1]!) : undefined
 const PLUGIN = resolve(new URL("..", import.meta.url).pathname)
@@ -143,7 +146,7 @@ function startModel(): number {
 }
 
 /** What nginx or Caddy would do: https://host/apex-call/* → the port of the call page, path untouched; the rest → OpenCode. */
-function startProxy(port: number, seen: string[], openCode: { port: number }): number {
+function startProxy(port: number, seen: string[], openCode: { port: number }, enter: { on: boolean; down?: boolean }): number {
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -151,8 +154,14 @@ function startProxy(port: number, seen: string[], openCode: { port: number }): n
     async fetch(request) {
       const url = new URL(request.url)
       const call = url.pathname.startsWith("/apex-call/")
+      // The optional rule: who opens the usual address goes in by the room, as the daemon says.
+      const entry = enter.on && request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate" && url.pathname === "/" && /^(\?session=ses_[A-Za-z0-9_-]+)?$/.test(url.search)
       if (call) seen.push(`${request.method} ${url.pathname.split("/").slice(3).join("/") || "page"}${url.search}`)
-      const upstream = await fetch(`http://127.0.0.1:${call ? port : openCode.port}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, ...(request.method === "GET" || request.method === "HEAD" ? {} : { body: await request.arrayBuffer() }), signal: request.signal, redirect: "manual" })
+      const body = request.method === "GET" || request.method === "HEAD" ? {} : { body: await request.arrayBuffer() }
+      const ask = (to: number) => fetch(`http://127.0.0.1:${to}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, ...body, signal: request.signal, redirect: "manual" }).catch(() => undefined)
+      // The daemon first and OpenCode when it does not answer, as docs/WORKBENCH.md asks of the proxy. Port 9 is nobody's.
+      const upstream = entry ? ((await ask(enter.down ? 9 : port)) ?? (await ask(openCode.port))) : await ask(call ? port : openCode.port)
+      if (!upstream) return new Response("", { status: 502 })
       const headers = new Headers(upstream.headers)
       // `fetch` already undid the compression.
       for (const name of ["content-encoding", "content-length"]) headers.delete(name)
@@ -192,7 +201,8 @@ async function startOpenCode(voicePort: number, web: { url: string; port: number
     return reply.output ?? reply.data?.output ?? { reply }
   }
   const voiceModels = async () => ((await fetch(`${base}/api/experimental/voice/models?${at}`, { headers }).then((r) => r.json(), () => null)) as { data?: { models?: Array<{ model: string }> } } | null)?.data?.models?.map((m) => m.model)
-  return { rpc, project, session: made.data.id, voiceModels, port }
+  const other = (await fetch(`${base}/api/session?${at}`, { method: "POST", headers, body: JSON.stringify({ title: "another session", model: { providerID: "mock", id: "m" } }) }).then((r) => r.json())) as { data: { id: string } }
+  return { rpc, project, session: made.data.id, other: other.data.id, voiceModels, port }
 }
 
 // ---- Chromium over CDP ----------------------------------------------------------------------------------------------
@@ -218,9 +228,11 @@ async function startBrowser(wav: string) {
   let seq = 0
   const replies = new Map<number, (message: any) => void>()
   const problems: string[] = []
+  const dialogs: string[] = []
   socket.onmessage = (event) => {
     const message = JSON.parse(String(event.data))
     if (message.id) replies.get(message.id)?.(message)
+    else if (message.method === "Page.javascriptDialogOpening") dialogs.push(message.params.type)
     else if (message.method === "Runtime.exceptionThrown") problems.push(cut(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text))
     else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") problems.push(cut(message.params.entry.text))
   }
@@ -253,6 +265,7 @@ async function startBrowser(wav: string) {
   }
   return {
     problems,
+    dialogs,
     open: async (url: string) => attach((await send("Target.createTarget", { url })).targetId),
     pages: async () => ((await send("Target.getTargets")).targetInfos as Array<{ targetId: string; type: string; url: string }>).filter((t) => t.type === "page").map((t) => t.targetId),
     attach,
@@ -334,6 +347,154 @@ async function fromOpenCode(browser: Awaited<ReturnType<typeof startBrowser>>, a
   await web.shot("13-hung-up-opencode")
 }
 
+/** OpenCode Web with the call in a bar (daemon/call-room.ts), entered by the usual address through the proxy. */
+async function inTheRoom(browser: Awaited<ReturnType<typeof startBrowser>>, args: { base: string; session: string; other: string; enter: (on: boolean, down?: boolean) => void; state: () => Promise<{ active: boolean; snapshot: Record<string, any> | null }> }): Promise<void> {
+  console.log("OpenCode Web with the call in a bar")
+  const snapshot = async () => (await args.state()).snapshot
+  const label = (e: string) => `((${e}.getAttribute('aria-label') || ${e}.textContent || '').trim())`
+  const FRAME = "document.querySelector('iframe').contentDocument"
+  const at = async (tab: Tab, name: string) => String((await tab.read(`(() => { const d = document.querySelector('iframe') && ${FRAME}; const e = d && [...d.querySelectorAll('button,[role=button]')].filter((e) => ${label("e")} === ${JSON.stringify(name)}).at(-1); if (!e) return ''; const f = document.querySelector('iframe').getBoundingClientRect(), b = e.getBoundingClientRect(); return b.width === 0 ? '' : (f.x + b.x + b.width / 2) + ',' + (f.y + b.y + b.height / 2) })()`)) ?? "")
+  const there = async (tab: Tab, name: string) => (await at(tab, name)) !== ""
+  const loaded = async (tab: Tab) => (await tab.read(`!!${FRAME}?.querySelector('#composer')`)) === true
+  /** The buttons of the call that OpenCode draws below the bar: none, a moment after the bar has the call. */
+  const onlyInBar = (tab: Tab) => until(async () => (await loaded(tab)) && (await tab.read(`[...${FRAME}.querySelectorAll('button,[role=button]')].filter((e) => ['Call', 'Hang up', 'Mute', 'Unmute', 'Keep the call'].includes(${label("e")})).length`)) === 0, 8_000)
+  const press = async (tab: Tab, name: string, touch = false) => {
+    const [x, y] = (await at(tab, name)).split(",").map(Number)
+    if (touch) {
+      await tab.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] })
+      await tab.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    } else for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 })
+  }
+  const bar = async (tab: Tab) => String(await tab.read("document.querySelector('#bar')?.innerText ?? ''"))
+  const address = (tab: Tab) => tab.read("location.pathname + location.search")
+  const pages = async () => (await browser.pages()).length
+  const connected = (tab: Tab) => until(async () => (await snapshot())?.elapsedMs > 0 && /Listening|Hearing you|Thinking|Speaking/.test(await bar(tab)), 25_000)
+  const closed = (tab: Tab) => until(async () => (await tab.read("document.querySelector('#bar').hidden")) === true, 6_000)
+  const close = (tab: Tab) => tab.send("Page.close").catch(() => undefined)
+  // A tab that is signed in, with the plugin enabled: both stay in the browser, and the room asks for neither.
+  const signedIn = async (phone = false) => {
+    const tab = await browser.open("about:blank")
+    if (phone) {
+      await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+      await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true })
+    }
+    await tab.send("Page.enable")
+    await tab.send("Page.navigate", { url: `${args.base}/?session=${args.session}&auth_token=${encodeURIComponent(btoa(`opencode:${PASSWORD}`))}` })
+    const has = (name: string) => tab.read(`[...document.querySelectorAll('button,[role=button]')].some((e) => ${label("e")} === ${JSON.stringify(name)} && e.getBoundingClientRect().width > 0)`)
+    await until(async () => (await has("Enable")) === true || (await has("Call")) === true, 40_000)
+    if ((await has("Enable")) === true) {
+      await tab.read(`[...document.querySelectorAll('button,[role=button]')].filter((e) => ${label("e")} === 'Enable').at(-1).setAttribute('data-e2e', ''), true`)
+      await tab.click("[data-e2e]")
+    }
+    return { tab, button: await until(async () => (await has("Call")) === true, 30_000) }
+  }
+  const first = await signedIn()
+  check("OpenCode at the plain address has the call button", first.button)
+  const web = first.tab
+  args.enter(true, true)
+  await web.send("Page.navigate", { url: `${args.base}/?session=${args.session}` })
+  check("with the daemon down, the usual address is OpenCode as always", (await until(async () => (await web.read(`[...document.querySelectorAll('button,[role=button]')].some((e) => ${label("e")} === 'Call')`)) === true, 30_000)) && (await web.read("!document.querySelector('#app')")) === true)
+  args.enter(true)
+  await web.send("Page.navigate", { url: `${args.base}/?session=${args.session}` })
+  check("the usual address, with a session, opens the room", await until(async () => (await web.read("!!document.querySelector('#app')")) === true), await address(web))
+  check("with OpenCode in it, once", (await until(() => there(web, "Call"), 30_000)) && (await web.read(`!${FRAME}.querySelector('#app')`)) === true)
+  check("the address bar has the usual address, and the tab the name that OpenCode gives it", (await until(async () => (await address(web)) === `/?session=${args.session}`)) && (await web.read(`document.title === (${FRAME}.title || 'OpenCode')`)) === true, [await address(web), await web.read("document.title")])
+  check("with no call there is no bar", (await web.read("document.querySelector('#bar').hidden && document.querySelector('iframe').getBoundingClientRect().top === 0")) === true)
+  await web.shot("20-room-idle")
+  const tabs = await pages()
+  await press(web, "Call")
+  check("the call button makes the call in the bar", await connected(web), [await bar(web), await snapshot()])
+  check("with no tab and no window", (await pages()) === tabs)
+  check("its sound plays, with no other press", (await until(async () => (await web.read("(() => { const a = document.querySelector('audio'); return !!a.srcObject && !a.paused })()")) === true)) && (await web.read("[...document.querySelectorAll('#bar button')].some((b) => !b.hidden && b.textContent === 'Turn on sound')")) === false)
+  check("and its microphone is heard", await until(async () => /cuenta/.test(String((await snapshot())?.heard)), 20_000), await snapshot())
+  check("mute and hang up are only in the bar", await onlyInBar(web))
+  await until(async () => /Hearing you|Thinking|Speaking/.test(await bar(web)), 5_000)
+  await web.shot("21-room-in-call")
+  await web.click("#mute")
+  check("mute, from the bar", await until(async () => (await snapshot())?.muted === true && /Unmute/.test(await bar(web))))
+  check("and the keyboard stays in OpenCode", (await web.read("document.activeElement?.id")) === "app", await web.read("document.activeElement?.tagName"))
+  await web.click("#mute")
+  await until(async () => (await snapshot())?.muted === false)
+
+  await web.read(`document.querySelector('iframe').contentWindow.location.assign('/?apex-room=1&session=${args.other}')`)
+  check("OpenCode goes to another session: the call goes on, and the address follows", (await until(async () => (await address(web)) === `/?session=${args.other}` && (await loaded(web)), 30_000)) && (await args.state()).active, await address(web))
+  await web.read(`${FRAME}.defaultView.marked = true`)
+  await web.read("document.querySelector('iframe').contentWindow.location.reload()")
+  check("OpenCode reloads: the call goes on", (await until(async () => (await web.read(`${FRAME}?.defaultView.marked !== true`)) === true && (await loaded(web)), 30_000)) && (await args.state()).active && /Mute/.test(await bar(web)), await snapshot())
+  check("and its buttons are still only in the bar", await until(async () => (await snapshot())?.bar !== undefined && (await onlyInBar(web)), 15_000), await snapshot())
+  args.enter(false)
+  const aside = await browser.open(`${args.base}/?session=${args.session}`)
+  check("another tab of OpenCode, with no bar, has them", await until(async () => (await aside.read(`[...document.querySelectorAll('button,[role=button]')].some((e) => ${label("e")} === 'Hang up')`)) === true, 30_000))
+  await close(aside)
+  args.enter(true)
+  await web.read("history.back(), true")
+  check("back goes to the session before", await until(async () => (await address(web)) === `/?session=${args.session}`, 15_000), await address(web))
+  await until(() => loaded(web), 30_000)
+  await web.read("history.forward(), true")
+  check("and forward to the other", await until(async () => (await address(web)) === `/?session=${args.other}`, 15_000), await address(web))
+  check("with the call on, and its room never left", (await args.state()).active && /Mute/.test(await bar(web)), await bar(web))
+
+  await until(async () => /Hay tres archivos/.test(String((await snapshot())?.said)), 40_000)
+  check("nobody talks: the bar asks", await until(async () => /Are you there\?/.test(await bar(web)), SILENCE_S * 1000 + 15_000), await bar(web))
+  await web.shot("22-room-warning")
+  check("then it counts down", await until(async () => /about to hang up[\s\S]*\d+ s/.test(await bar(web)), SILENCE_S * 1000 + 8_000), await bar(web))
+  check("Keep the call is only in the bar, and what was said is still read in OpenCode", (await onlyInBar(web)) && (await web.read(`!!${FRAME}.querySelector('[id^="apex-call-drawer-"]')`)) === true)
+  await web.shot("23-room-countdown")
+  await web.click("#keep")
+  check("Keep the call keeps it", (await until(async () => (await snapshot())?.idle === undefined, 3_000)) && (await args.state()).active)
+  check("left alone, it hangs up and the bar says why", await until(async () => /nobody was talking/.test(await bar(web)), SILENCE_S * 4000), await bar(web))
+  await web.shot("24-room-ended")
+  await web.click("#dismiss")
+  check("until it is closed", await closed(web))
+
+  console.log("a reload of the room during a call")
+  check("the button is back", await until(() => there(web, "Call")))
+  await press(web, "Call")
+  check("another call, in the document that OpenCode loaded again", await connected(web), await bar(web))
+  browser.dialogs.length = 0
+  void web.send("Page.reload").catch(() => undefined)
+  check("the browser asks first", await until(() => browser.dialogs.includes("beforeunload"), 5_000), browser.dialogs)
+  await web.send("Page.handleJavaScriptDialog", { accept: false })
+  await wait(500)
+  check("staying keeps the call", (await args.state()).active && /Mute/.test(await bar(web)))
+  await web.click("#end")
+  check("hung up in the bar, which goes away", (await until(async () => !(await args.state()).active)) && (await closed(web)))
+
+  console.log("when the room cannot make the call")
+  await until(() => there(web, "Call"))
+  await web.read("window.RTCPeerConnection = undefined, true")
+  const known = await browser.pages()
+  await press(web, "Call")
+  let id: string | undefined
+  check("it opens its tab, as without the room", await until(async () => (id = (await browser.pages()).find((p) => !known.includes(p))) !== undefined, 10_000))
+  const tab = await browser.attach(id!)
+  check("which is the usual page of the call", await until(async () => (await shown(tab, "#start")) === true))
+  await close(tab)
+  check("and closing it ends the call", await until(async () => (await snapshot())?.errorCode === "page-closed", 15_000), await snapshot())
+  await close(web)
+
+  console.log("a phone")
+  args.enter(false)
+  const { tab: phone, button } = await signedIn(true)
+  check("a touch screen has the call button, without the room", button)
+  await phone.shot("25-phone-plain")
+  args.enter(true)
+  await phone.send("Page.navigate", { url: `${args.base}/?session=${args.session}` })
+  check("and in it", await until(() => there(phone, "Call"), 30_000))
+  await phone.shot("26-phone-room")
+  await press(phone, "Call", true)
+  check("a touch makes the call in the bar", await connected(phone), [await bar(phone), await snapshot()])
+  check("which fits, with buttons for a finger", (await phone.read("document.documentElement.scrollWidth <= 390 && [...document.querySelectorAll('#bar button')].every((b) => b.hidden || b.closest('[hidden]') || b.getBoundingClientRect().right <= 390 && b.getBoundingClientRect().height >= 44)")) === true)
+  check("pulling down does not reload", (await phone.read("getComputedStyle(document.documentElement).overscrollBehaviorY + getComputedStyle(document.body).overscrollBehaviorY")) === "nonenone")
+  check("and is the only place with its buttons", await onlyInBar(phone))
+  await phone.shot("27-phone-in-call")
+  check("its warning", await until(async () => /Are you there\?/.test(await bar(phone)), SILENCE_S * 1000 + 50_000), await bar(phone))
+  await phone.shot("28-phone-warning")
+  await phone.click("#end")
+  await until(async () => !(await args.state()).active)
+  await close(phone)
+  args.enter(false)
+}
 async function main(): Promise<void> {
   const wav = join(root, "voice.wav")
   voiceWav(wav)
@@ -341,8 +502,9 @@ async function main(): Promise<void> {
   const port = await freePort()
   const seen: string[] = []
   const openCode = { port: 0 }
-  const proxy = startProxy(port, seen, openCode)
-  const { rpc, project, session, voiceModels, port: openCodePort } = await startOpenCode(gateway.port, { url: `http://localhost:${proxy}/apex-call`, port })
+  const enter = { on: false }
+  const proxy = startProxy(port, seen, openCode, enter)
+  const { rpc, project, session, other: otherSession, voiceModels, port: openCodePort } = await startOpenCode(gateway.port, { url: `http://localhost:${proxy}/apex-call`, port })
   openCode.port = openCodePort
   const start = () => rpc("call.start", { sessionID: session, directory: project, lang: "es", web: true })
   const state = async () => (await rpc("call.state", {})) as { active: boolean; snapshot: Record<string, any> | null }
@@ -350,6 +512,9 @@ async function main(): Promise<void> {
   console.log("the link")
   // The plugin loads with the first request of its folder.
   await until(async () => (await rpc("call.status", {})).enabled !== undefined, 30_000)
+  check("the page of the room is served before any call", await until(() => fetch(`http://localhost:${proxy}/apex-call/room`).then((r) => r.status === 200, () => false), 20_000))
+  const room = (browser: Awaited<ReturnType<typeof startBrowser>>) => inTheRoom(browser, { base: `http://localhost:${proxy}`, session, other: otherSession, enter: (on, down = false) => void Object.assign(enter, { on, down }), state })
+  if (ONLY === "room") return room(await startBrowser(wav))
   const status = await rpc("call.status", {})
   check("the window is told that it can", status.web === true, status)
   const { url, error } = (await start()) as { url: string; error?: string }
@@ -441,8 +606,9 @@ async function main(): Promise<void> {
   const first = await ready(String(((await start()) as { url?: string }).url))
   await first.read("(() => { const open = window.open.bind(window); window.open = (...a) => { const w = open(...a); w.close(); return w } })(), true")
   await first.click("#start")
-  check("closed before its page ran: the call is over at once", await until(async () => (await state()).snapshot?.errorCode === "page-closed", 4_000), (await state()).snapshot)
-  check("and the page says so", await until(async () => /se cerró antes de conectar/.test(String(await words(first, ".help")))), await words(first, ".help"))
+  check("closed before its page ran: the page offers Start at once, and says why", (await until(async () => /se cerró antes de abrir la llamada/.test(String(await words(first, ".help"))), 4_000)) && (await shown(first, "#start")) === true && (await state()).snapshot?.stage === "mic", await words(first, ".help"))
+  await first.send("Page.navigate", { url: "about:blank" })
+  check("leaving it ends the call", await until(async () => (await state()).snapshot?.errorCode === "page-closed", 8_000), (await state()).snapshot)
   const free = (await start()) as { url?: string; code?: string }
   check("another call can be made right then", typeof free.url === "string", free.code)
   const failing = await ready(String(free.url))
@@ -453,7 +619,8 @@ async function main(): Promise<void> {
   check("the error page is gone", await until(async () => (await browser.find("A".repeat(43))) === undefined))
   await failing.shot("14-offered-again")
   await failing.click("#start")
-  check("and the call is made in the page", await until(async () => (await state()).snapshot?.elapsedMs > 0, 20_000), (await state()).snapshot)
+  // Longer than the daemon waits: a call that does not begin says what was missing.
+  check("and the call is made in the page", await until(async () => (await state()).snapshot?.elapsedMs > 0, 25_000), (await state()).snapshot)
   await failing.click("#end")
   await until(async () => !(await state()).active)
 
@@ -468,12 +635,16 @@ async function main(): Promise<void> {
   await other.send("Page.navigate", { url: "about:blank" }).catch(() => undefined)
   check("leaving the page ends the call, and OpenCode says why", await until(async () => (await state()).snapshot?.errorCode === "page-closed", 15_000), (await state()).snapshot)
   check("the page reached the daemon only through the proxy", ["GET page", "GET down", "POST up", "POST offer"].every((r) => seen.includes(r)), [...new Set(seen)])
+  if (ONLY !== "page") {
+    await wait(1_000)
+    await room(browser)
+  }
 }
 
 const limit = setTimeout(() => {
   console.log("  ✗ it took too long")
   void finish(1)
-}, 360_000)
+}, 600_000)
 async function finish(code: number): Promise<never> {
   clearTimeout(limit)
   for (const child of children) child.kill("SIGKILL")

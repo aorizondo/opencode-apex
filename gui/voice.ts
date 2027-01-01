@@ -521,12 +521,18 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     at: "composer.toolbar",
     render: (_view, props) => {
       const sid = props.sessionId ?? ""
+      if (bridge && !bridge.toolbarDrawn) {
+        bridge.toolbarDrawn = true
+        // Not while this is being drawn: a row above may have to go.
+        setTimeout(() => bridge.refresh(), 0)
+      }
+      const apart = bridge?.callApart() === true
       // The call button also shows where there is no session yet (the start page, a draft): it then calls the butler of the window's server.
       if (sid === "" && !bridge?.callIcon("", props.directory ?? "")) return null
       const readable = sid !== "" && !!status && status.enabled && ttsOn(status)
       // A read of another session does not turn this one's icon into its pause.
       const here = current?.sessionID === sid ? current : undefined
-      const callButton = bridge?.callIcon(sid, props.directory ?? "") ?? null
+      const callButton = apart ? null : (bridge?.callIcon(sid, props.directory ?? "") ?? null)
       const readButton = readable
         ? ui.iconButton({
             key: "apex-read-aloud",
@@ -542,8 +548,10 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
             },
           })
         : null
-      if (!readButton && !callButton) return null
-      return ui.row({ grow: 1000, justify: "end", align: "center" }, [readButton, bridge?.callMode(sid) ?? null, callButton])
+      // The selector stays when the button of the call is in the bar above the page (gui/call.ts).
+      const mode = apart ? null : (bridge?.callMode(sid) ?? null)
+      if (!readButton && !callButton && !mode) return null
+      return ui.row({ grow: 1000, justify: "end", align: "center" }, [readButton, mode, callButton])
     },
   })
   let icon = newIcon()

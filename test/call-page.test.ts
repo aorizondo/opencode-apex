@@ -18,6 +18,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 type Obj = Record<string, any>
 const settle = () => new Promise<void>((r) => setTimeout(r, 5))
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 function element(): Obj {
   const on: Obj = {}
@@ -38,7 +39,7 @@ function element(): Obj {
  * `matchMedia` exist, Start moves the call to a small window). `press`: Start is pressed. `fast`: its timers run this many times faster.
  * `refused`: what the daemon says to a page that asks for the line from this side.
  */
-async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refused?: string; latency?: number; micError?: string } = {}) {
+async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refused?: string; latency?: number; micError?: string; up?: (body: Obj) => number; start?: Obj } = {}) {
   const fast = over.fast ?? 1
   /** The side each request of the line named, and the bodies of the posts. */
   const sides: string[] = []
@@ -63,17 +64,20 @@ async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refu
     down.enqueue(new TextEncoder().encode(`id: ${++sent}\ndata: ${JSON.stringify(message)}\n\n`))
     await settle()
   }
+  let channel: Obj = {}
   const timers: Array<ReturnType<typeof setInterval>> = []
   const heardBy: Obj = {}
   /** The notes the page played, in Hz. */
   const notes: number[] = []
   const window: Obj = {
     addEventListener: (name: string, f: (event: Obj) => void) => void (heardBy[name] = f),
+    removeEventListener() {},
     close() {},
     RTCPeerConnection: class {
       iceGatheringState = "complete"
       localDescription = { sdp: "v=0" }
-      createDataChannel = () => ({ readyState: "open", send() {} })
+      connectionState = "connected"
+      createDataChannel = () => (channel = { readyState: "open", send() {} })
       addTrack() {}
       createOffer = async () => ({})
       setLocalDescription = async () => undefined
@@ -88,7 +92,7 @@ async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refu
     window,
     document,
     RTCPeerConnection: window.RTCPeerConnection,
-    navigator: { mediaDevices: { getUserMedia: async () => { if (over.micError) throw Object.assign(new Error("no"), { name: over.micError }); return stream }, addEventListener() {} } },
+    navigator: { mediaDevices: { getUserMedia: async () => { if (over.micError) throw Object.assign(new Error("no"), { name: over.micError }); return stream }, addEventListener() {}, removeEventListener() {} } },
     AudioContext: class {
       outputLatency = over.latency
       resume = async () => undefined
@@ -107,6 +111,8 @@ async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refu
       if (url.endsWith("/down") && over.refused !== undefined && sides.at(-1) === over.refused) return { ok: false, status: 409 }
       if (url.endsWith("/down")) return { ok: true, status: 200, body: new ReadableStream({ start: (c) => void (down = c) }) }
       if (url.endsWith("/up")) bodies.push(JSON.parse(init.body))
+      const status = url.endsWith("/up") ? (over.up?.(bodies.at(-1)!) ?? 200) : 200
+      if (status !== 200) return { ok: false, status }
       if (url.endsWith("/up")) posted.push(...(bodies.at(-1)!.parts ?? []))
       return { ok: true, status: 200, json: async () => ({ sdp: "v=0 answer" }) }
     },
@@ -117,10 +123,11 @@ async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refu
   })
   await settle()
   const state = (muted: boolean, k: number, heard = "", idle?: Obj) => say({ t: "state", k, s: { phase: "listening", muted, micSilent: false, heard, said: "", elapsedMs: 1000, idle } })
-  await state(false, 0)
+  const waiting = { t: "state", k: 0, s: { phase: "connecting", muted: false, micSilent: false, heard: "", said: "", elapsedMs: 0 } }
+  await (over.start ? say(waiting) : state(false, 0))
   if (over.press !== false) made.find((e) => e.id === "start")!.click()
   await settle()
-  await state(false, 0, "hello")
+  if (!over.start) await state(false, 0, "hello")
   mic.length = 0
   notes.length = 0
   const byId = (id: string) => made.find((e) => e.id === id)!
@@ -133,6 +140,7 @@ async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refu
     posted,
     sides,
     bodies,
+    hear: (event: Obj) => channel.onmessage({ data: JSON.stringify(event) }),
     document: document as Obj,
     window,
     heardBy,
@@ -141,6 +149,42 @@ async function inCall(over: { window?: Obj; press?: boolean; fast?: number; refu
     asked: () => posted.filter((p) => "mute" in p),
     end: () => timers.forEach(clearInterval),
   }
+}
+
+console.log("what the call waits for")
+{
+  // Nothing gets through at first: a proxy that says 403, then one that says 502.
+  let refusals = 0
+  const p = await inCall({ start: {}, fast: 20, up: () => (refusals < 14 ? (++refusals % 2 ? 403 : 502) : 200) })
+  p.hear({ type: "session.started", session: { id: "live_1" } })
+  await wait(14 * 2_000 / 20 + 300)
+  check("refused over and over: the microphone and the start of the session arrive all the same", refusals === 14 && p.posted.some((m) => m.mic === true) && p.posted.some((m) => String(m.event ?? m.started).includes("session.started")), [refusals, p.posted])
+  const numbers = p.bodies.slice(0, 15).map((b) => b.n)
+  check("each time with the same number, so it is taken once", new Set(numbers).size === 1, numbers)
+  p.end()
+}
+{
+  const p = await inCall({ start: {}, fast: 20 })
+  p.hear({ type: "session.started", session: { id: "live_1" } })
+  // How often it says it goes by the clock.
+  await wait(2_400)
+  const again = p.posted.filter((m) => m.ping === true && String(m.started).includes("live_1"))
+  check("taken and lost later: said again every second, with the microphone and the connection", again.length >= 2 && again.every((m) => m.mic === true && m.link === "connected"), p.posted)
+  await p.state(false, 0)
+  await settle()
+  const before = p.posted.length
+  await wait(5_400)
+  const later = p.posted.slice(before).filter((m) => m.ping === true)
+  check("until the call has begun", later.length >= 1 && later.length <= 2 && later.every((m) => !("started" in m) && m.mic === true), later)
+  p.end()
+}
+{
+  const p = await inCall({ start: {}, fast: 20, up: (body) => ((body.parts as Obj[] | undefined)?.some((m) => String(m.event).includes("bad")) ? 413 : 200) })
+  p.hear({ type: "bad" })
+  p.hear({ type: "session.started", session: { id: "live_2" } })
+  await wait(100)
+  check("a part that is refused takes none of the others with it", p.posted.some((m) => String(m.event).includes("live_2")) && !p.posted.some((m) => String(m.event).includes("bad")), p.posted)
+  p.end()
 }
 
 console.log("mute")
@@ -268,8 +312,29 @@ console.log("the small window that does not come")
     check("while it may still come, nothing is given up", goodbyes() === 0)
     win.closed = true
     await later(1_000)
-    check("closed before it came: the line is free", goodbyes() === 1, p.bodies)
-    check("and the page says what happened", p.texts().includes("The small window closed before the call connected."), p.texts())
+    check("closed without a word: the call is not given up, the page takes the line again", goodbyes() === 0 && p.sides.join() === ",back", [p.bodies, p.sides])
+    check("and offers Start, saying what happened", p.texts().includes("The small window closed before the call was in it. Start it in this page.") && p.byId("start").hidden === false, p.texts())
+    p.byId("start").click()
+    await settle()
+    await p.state(false, 0, "hello")
+    check("which makes the call here", p.texts().includes("Listening"), p.texts())
+    p.end()
+  }
+  {
+    const { p, win } = await moved()
+    win.closed = true
+    await later(1_000)
+    p.heardBy.pagehide()
+    await settle()
+    check("a page left at that point gives the line up", p.posted.some((m) => m.bye === true), p.posted)
+    p.end()
+  }
+  {
+    const { p, win, hear } = await moved()
+    hear("here")
+    win.closed = true
+    await later(1_000)
+    check("one that had come and was closed: it said goodbye by itself, and the page says why it is over", p.sides.join() === "" && p.texts().includes("The small window closed before the call connected."), [p.sides, p.texts()])
     p.end()
   }
   {
@@ -310,6 +375,15 @@ console.log("the small window that does not come")
     check("it waits for the microphone as long as the person needs", p.texts().includes("The call is in its small window") && win.closed === false)
     await later(10_000)
     check("but one that says nothing more has crashed", p.texts().includes("The call was cut.") && p.sides.join() === "", [p.sides, p.texts()])
+    let closed = 0
+    p.window.close = () => void closed++
+    p.heardBy.message({ source: {}, origin: "http://here", data: "live" })
+    check("somebody else does not change that", closed === 0 && p.texts().includes("The call was cut."))
+    hear("live")
+    check("unless it was only slow: the call is on, and the page closes", closed === 1 && p.texts().includes("The call is on, in its small window") && !p.texts().includes("The call was cut."), p.texts())
+    win.closed = true
+    await later(1_000)
+    check("and its end is the usual one", p.texts().includes("Call ended"), p.texts())
     p.end()
   }
   {

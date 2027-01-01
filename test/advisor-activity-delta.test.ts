@@ -8,6 +8,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { vouch } from "./typed-harness.js"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
@@ -40,6 +41,7 @@ interface Msg {
   type: string
   text?: string
   content?: unknown[]
+  metadata?: unknown
 }
 
 function ctxWith(messages: Msg[]) {
@@ -50,7 +52,11 @@ function ctxWith(messages: Msg[]) {
   } as never
 }
 
-const userMsg = (id: string, text: string): Msg => ({ id, type: "user", text })
+/** As typed in Desktop: its mark (core/person-words.ts) is what makes a line `[user]`. */
+const userMsg = (id: string, text: string): Msg => {
+  vouch(id, text)
+  return { id, type: "user", text }
+}
 const agentMsg = (id: string, text: string): Msg => ({ id, type: "assistant", content: [{ type: "text", text }] })
 const toolMsg = (id: string, name: string, input: unknown, status = "completed", message?: string): Msg => ({
   id,

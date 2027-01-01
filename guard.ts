@@ -31,6 +31,7 @@ import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import { ADVICE_TOOL } from "./core/swarm-policy.js"
 import { ownedPIDs, rootOfSession } from "./core/plan-processes.js"
+import { riskMarkOf } from "./core/risk-mark.js"
 import { BUTLER_AGENT_ID } from "./core/voice/butler.js"
 import { defaultLearnedSkillsDir, defaultProjectsDir, defaultWikiDir, projectSkillPatterns, LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
@@ -305,7 +306,8 @@ export function register(
         const agent = e.agent ?? "(no agent)"
         // `kill` de un proceso que arrancó esta tarea (core/plan-processes.ts): solo se mira en shell.
         // ownedPIDs verifica la huella ahora (arranque, línea de comando, sesión, padre): un PID reutilizado no entra.
-        const root = e.action === "shell" ? rootOfSession(e.sessionID) : undefined
+        // In a risk class that only the person answers (core/risk-classes.ts), the task's own process is no exception.
+        const root = e.action === "shell" && riskMarkOf(e)?.route !== "person" ? rootOfSession(e.sessionID) : undefined
         const owned = root ? ownedPIDs(root) : new Set<number>()
         const verdict = decide(
           config,

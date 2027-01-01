@@ -9,6 +9,7 @@
 
 import { editDistance } from "./consent.js"
 import { chatBlock } from "./chat.js"
+import { whoSaid } from "../person-words.js"
 import { actionsOf, scopeNote, type ActionName, type Scope } from "./call-scopes.js"
 
 const spanish = (lang: string): boolean => /^es\b/i.test(lang)
@@ -211,13 +212,13 @@ const clip = (text: string, max: number): string => {
   return flat.length <= max ? flat : `${flat.slice(0, max)}…`
 }
 
-/** The last things said in a session, shortest form that still tells what it is about. */
-export function recentOf(messages: ReadonlyArray<{ type?: unknown; text?: unknown; payload?: { text?: unknown }; content?: unknown }>, max = 6): string {
+/** The last things said in a session, shortest form that still tells what it is about. `typed`: the person typed that message (core/typed-ledger.ts). */
+export function recentOf(messages: ReadonlyArray<{ type?: unknown; text?: unknown; payload?: { text?: unknown }; content?: unknown; metadata?: unknown }>, max = 6, typed: (message: unknown) => boolean = () => false): string {
   const lines: string[] = []
   for (const m of messages) {
     if (m.type === "user") {
       const text = typeof m.text === "string" ? m.text : typeof m.payload?.text === "string" ? m.payload.text : ""
-      if (text.trim() !== "") lines.push(`person: ${clip(text, 300)}`)
+      for (const part of whoSaid(m, text, typed(m))) lines.push(`${part.who === "person" ? "person" : part.who === "unmarked" ? "maybe the person" : "not the person"}: ${clip(part.text, 300)}`)
     } else if (m.type === "assistant" && Array.isArray(m.content)) {
       const text = m.content.filter((p) => isObj(p) && p.type === "text" && typeof p.text === "string").map((p) => (p as { text: string }).text).join(" ")
       if (text.trim() !== "") lines.push(`agent: ${clip(text, 400)}`)

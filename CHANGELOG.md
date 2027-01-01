@@ -3,13 +3,97 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [2.5.12] — 2027-01-01
 
 ### Fixed
 
 - **Recall by meaning comes back after the daemon goes idle.** With `advisor.learn.recall.embeddings.mode` on, once the apex daemon had exited for idleness and the wiki had not changed, nothing started it again, so every prompt used keyword recall only. Now a recall query that finds no daemon starts it in the background and loads the model. That turn is not delayed and still uses keywords; a prompt a few seconds later ranks by meaning. If the daemon cannot start, it is not tried again for 5 minutes, and the daemon still exits when idle.
 - **A recall query never downloads a model.** With an index on disk, a query with a missing or damaged model file (removed by hand, or right size and wrong sha256) fetched it again without asking. Recall queries now send `noFetch`, and the daemon answers `not-installed`: nothing is deleted or downloaded, and recall uses keywords. Index updates fetch the model as before.
 - **The one log line of a failed semantic query is kept for a real failure.** A daemon that was not running used it up, so a later failure was never logged.
+
+## [2.5.11] — 2027-01-01
+
+### Security
+
+- **An order of yours no longer stands when your "wait, no" was hidden behind another plugin's text.** Some plugins put their own text in front of what you type. If that made the message too long to show the advisor in full, apex counted it as read. Now the call is left to you, unless the whole message is one marked block with no room for words of yours. Long notices of that kind still do not get in the way of your orders.
+- **More ways to print OpenCode's password ask first.** When the server's password is in its environment, a bare `set`, `declare -p`, `cat /proc/$$/environ` and `tr … < /proc/self/environ` now ask, as a bare `env` already did. `set -e`, `set -euo pipefail` and the like do not.
+
+### Fixed
+
+- **One very long paste no longer makes every later risky call ask you.** A message of more than 16,384 characters has no words the advisor can quote, but your orders in other messages count again.
+- Checking a quote against a long message full of "no." takes far less time.
+
+### Documentation
+
+- [Who can authorise](docs/ADVISOR.md#who-can-authorise) now says it outright: a "wait, no" typed into a subagent from the terminal or a phone app does not end an approval you gave by answering a prompt. Typed in the main session, it does.
+
+## [2.5.10] — 2027-01-01
+
+### Security
+
+- **The permission advisor counts as your authorisation only what you typed.** Until now every user message reached it as your words, in every release: a prompt sent by another plugin, an automation or the API, the voice agent's turns in a call, and what you quoted or pasted could all read as a yes to a permission. Now each message is split by author, as learning does since 2.5.6: `[user]` (you typed it), `[unmarked]` (may be yours), and `[event]` for the rest, which authorises nothing. See [who can authorise](docs/ADVISOR.md#who-can-authorise).
+- **apex now knows what you typed from the window you typed it in.** Its part in OpenCode Desktop and Web tells apex on the server when you send the box (a fingerprint, never the text), and a message counts as yours only when both agree. This corrects 2.5.6, which said that Desktop and Web mark what you type: they write `agent`, `model` and `displayText` only on some messages, so most of yours went unrecognised, and any program can write the same keys, so a forged message could read as yours. Those keys now prove nothing. Learning uses the same result. What apex keeps is the message's ID and a keyed digest of the text as OpenCode stored it, never anything made from a text before a credential was taken out. **After updating, reload the window and press Enable when it asks about apex**; until then nothing you type is recognised and risky calls ask you, which apex tells you once. Messages from before this version stay `[unmarked]`, and so does what you type in the terminal client or on the phone.
+- **A risky call needs your own words, and apex checks them.** To allow a call that destroys, publishes, deploys, uploads, touches credentials, writes to other people, changes something in another service or runs a download, the advisor must quote one or more whole sentences you typed, and apex looks them up in the session. A piece of a sentence does not count ("push to main" out of "don't push to main yet"), and a short answer ("yes", "sí, publícalo") counts only as the whole of your latest message: any later one not known to come from apex or an automation ends it. Text between quotation marks never counts. Without that the allow becomes a `defer`: the call is left to you, never denied, nothing is cached and no grant is made. What is risky is what the [risk classes](docs/SWARM.md#risk-classes) of 2.5.8 recognise, also those that only report or are `off`; `outside-project` and `mcp-unknown` need no quote. A risky allow cached by an older version is judged again. For these calls the advisor makes no grant, and one it made before no longer answers; yours do.
+- **A comment attached to a message is no longer taken for your words.** Since 2.5.6 learning counted the comment on a quote, a file or a note as typed by you, but a window plugin can attach one with any text, such as that of an issue. Now it is `[unmarked]`.
+- **You can take an order back.** Any later message, such as "wait, no", ends the reuse of an allow that rests on your words, unless apex or an automation is known to have sent it, and the advisor sees it after the order. If it could not be shown in full, the call is left to you.
+- **New risk class `opencode-api`, which asks by default.** An agent that writes to OpenCode's own API, or reads its password, could send itself a message that looks typed by you, or answer a permission for you. Now such a call asks for every agent, also under a plain `shell: allow`, and the advisor needs your words to allow it: with `opencode_api`, `webfetch`, `curl`, `wget`, `httpie`, `opencode api` or inline code. It also covers driving OpenCode's own page in a browser, keys and clicks for the whole desktop (`xdotool type`, `ydotool`, `wtype`…), raw sockets that carry a request to it, the whole environment when the server's password is in it, and writes to OpenCode's database or to apex's record of what you typed. `swarm.safeDefaults: false` turns it off with the others, and then that record can be forged with no prompt. Reading the API or the database stays free, and so does any other page. What a script file does is not seen, and an agent with an unrestricted shell under your own user can be slowed down, not stopped: see [what can still be forged](docs/ADVISOR.md#who-can-authorise). This also asks for events an agent sends to apex's `events.ingest` and for every `opencode://` request from Code Mode that is not a GET; allow the ones you want by name in your global `opencode.json`, or set `risk.classes.opencode-api`. See [risk classes](docs/SWARM.md#risk-classes).
+- **The butler of a voice call no longer takes another program's message for yours** in the recent conversation of a session.
+- **No text can write a label.** `[user]` inside a message, a command, a tool's arguments, a plan, a session title, a card summary or a work agent's question reaches the advisor as `(user)`. A placeholder such as `{{processes}}` inside a command is no longer filled in.
+
+### Changed
+
+- **A `dd` that only reads no longer asks.** Without `of=`, without a redirect, and with nothing beside it in the call but commands that print, it only shows bytes. Every other `dd` still asks.
+- **You answer every risky call that asks wherever apex cannot recognise what you type** (`rm -rf`, a `kill`, an MCP tool that writes, and a push, a publish or reading `.env` where your rules or a class ask): in the terminal client, on the phone, in a window where apex's part is not enabled, with `opencode run`, for what you say in a live voice call and, until the agent's next step, for a message sent while it works. Spoken approvals of a call keep working as before. Everyday work is still decided by the advisor. To stop being asked about one command, add an allow rule to your OpenCode permissions.
+- **Your own answer to a prompt now counts for the next one of the same kind.** After you allow `rm -rf dist`, the advisor may allow another `rm` inside the project in the same session without asking you, until the next message to it or to one of its subagents, a "Deny", two hours or a restart. It still judges each call. Never for publishing, deploys, uploads, secrets, messages to other people or OpenCode itself, and only for answers given with the session open in Desktop or Web. See [who can authorise](docs/ADVISOR.md#who-can-authorise).
+- When in doubt, the advisor is told to `defer` instead of denying. `/advisor-stats` counts a risky allow without your words as "left to you" too.
+- **Automations and `opencode run` now get a deny for risky calls that the advisor used to allow.** Nothing there is recognised as typed by you, and with nobody to ask OpenCode turns the prompt into a deny. To let such a session run one command, add an allow rule of yours for that command to your global `opencode.json`.
+- The advisor's session rotates once, since its instructions changed. If you replaced them with `advisor.system`, tell it about `quote` and `defer`: until then, every risky allow becomes a defer.
+
+### Fixed
+
+- **The permission advisor's authorisation rules hold up at the edges.** A follow-up sent by an agent to an existing subagent no longer ends your own answer to a prompt unless a window shows that subagent or vouches for the message. When an order follows a sentence ending in a negation, the advisor is told to quote both sentences together. A long notice from another plugin no longer blocks your order just because it was cut short in what the advisor read. The class `opencode-api` now also treats `export -p`, `declare -x` and reads of `/proc/<pid>/environ` like a bare `env` when the server's password is in its environment, and matching your quote no longer slows down quadratically on long messages.
+
+## [2.5.9] — 2027-01-01
+
+### Added
+
+- **OpenCode Web with the voice call in a bar**, at `/room` under `voice.call.web.url` (for example `https://code.example.com/apex-call/room`), when that address and `voice.call.web.port` are set. The call button makes the call in the bar: no tab, no small window, and the call goes on while you change session or OpenCode reloads inside the page. Mute, hang up and "Keep the call" are then only in the bar, and the drawer keeps what is said. If the bar cannot make the call, it opens its tab as before. An optional rule for Caddy or Traefik makes the usual address open it, with plain OpenCode as the fallback when the daemon is down; the rule was not run in a real Caddy or Traefik. Not checked in Safari, Firefox or on a real phone. See [the docs](docs/WORKBENCH.md#opencode-web-with-the-call-in-a-bar).
+
+### Changed
+
+- **With `voice.call.web.url` and `.port` set, the daemon starts with apex and its port is open from then on**, not from the first call. Until there is a call it serves only the page with the bar, which has no secret.
+- When the small window of a call closes before the call is in it, the page offers **Start call** again. Before, the call ended.
+
+### Fixed
+
+- **The call button was missing on phones and tablets.** OpenCode Web has no composer toolbar on a touch screen, so the button now has a row above the composer there.
+- A call that had been connecting for long said "The call was cut" in its page even when it connected afterwards. The page now follows it.
+- **A call in the browser no longer waits for ever on "Connecting…" because one message was lost.** The page repeats what the call needs to begin until it has begun, and what the daemon refused or did not answer is sent again. A call that still does not begin in 20 seconds says what was missing: the connection to the voice server, or its word that the call started.
+- **Updating apex no longer cuts a voice call.** A newer apex used to replace the running daemon at once, also in the middle of a call of another OpenCode window; now it waits for the call to end.
+- While one page holds a call, a request that does not say which page it comes from can no longer take the line.
+
+## [2.5.8] — 2027-01-01
+
+### Security
+
+- **Approving a `webfetch` GET once no longer covers a POST.** Your "once" on a `webfetch` was remembered for every method to that origin. Now a GET or HEAD covers GET and HEAD, and any other method covers only itself. A grant of yours from before, with no method in it, counts as GET and HEAD. Entries you wrote in `grants.allow` still cover every method.
+- **What the advisor allows is remembered for 24 hours, not 14 days.** The time counts from the first allow and using the grant does not extend it. Advisor grants already stored follow the same limit. When you approve the same thing yourself, the grant becomes yours and lasts `grants.ttlDays`.
+- **A check that fails now asks.** An error while checking a shell command, a path outside the project or an MCP tool left the call allowed. Now it asks. The same holds for file reads and edits, `webfetch` and `artifact_publish` when the class that covers them asks.
+- **Only your own `allow` switches a check off.** An `ask` or `deny` you wrote for a command used to make `swarm.safeDefaults` stand aside, so a repository's `opencode.json` that allowed it let it run unasked. Now it asks.
+- **Destructive commands and piped downloads are seen in more spellings:** quoted or escaped (`"rm" -rf x`, `r\m -rf x`), with git's own options (`git -c k=v push --force`), behind `nice -19`, `env -u A`, `time -p`, `doas`, `pkexec`, `su -c`, `runuser` or `busybox`, with the program in any folder (`/opt/homebrew/bin/rm`), and `curl x | sh -e` or `bash -c "curl x | sh"`. Everything that asked in 2.5.5 still asks. A command longer than 64 KB, or nested beyond reason, asks.
+- **With `advisor.evaluate: "all"`, an advisor allow no longer lifts a deny** of a guard rule or of an agent's lane, and the model is no longer asked about a call that is already denied.
+
+### Added
+
+- **Risk classes.** The calls that `swarm.safeDefaults` made ask are now named classes: `destructive-shell`, `remote-code`, `outside-project`, `mcp-write`, `mcp-unknown`. `risk.classes.<class>` in your global config says who answers each one: `advisor`, `person` or `off`. With `person`, neither the advisor, nor what it allowed before, nor the safe profile of `grants` answers for you: only your own approval of exactly the same request, also when OpenCode or a rule of yours already asked. What the advisor allows in `publish-push`, `deploy`, `upload-exfil`, `credentials` or `external-messaging` is for that one call. A repository cannot change it. The permission prompt and `/apex-guard` name the class. See [risk classes](docs/SWARM.md#risk-classes).
+- **Six more classes in report mode:** `publish-push`, `deploy`, `upload-exfil`, `credentials`, `external-messaging` and `opaque-shell`. They change nothing; `/apex-risk` shows what they would have asked. They start asking only when you set them to `advisor` or `person`. The report keeps no command, path, address or input.
+- **The advisor can leave a decision to you** (`defer`). The prompt appears with the advisor's reason, nothing is cached and no grant is made. It is told to defer messages, publishing and deploys that you did not ask for in the conversation. `/advisor-stats` counts these as "left to you".
+
+### Changed
+
+- **The advisor judges every ask of a risk class**, also for tools missing from `advisor.actions`, so an MCP tool no longer has to be listed by hand. `advisor.actions` still decides about the other asks.
+- **The classes apply to every agent**, not only to the swarm's: also to agents a repository defines, and with `modules.swarm` off. The advisor and the librarian are left out, since apex already denies them everything outside their job; `apex-runner` and `apex-call`, left out before, are now judged too. In sessions with nobody to ask (automations), OpenCode turns an ask into a deny, so an agent outside the swarm can now be denied there. The same goes for programs that call `tools.run` with an agent whose permissions are a blanket allow: an MCP tool that writes, or whose verb is unknown, is now denied unless the advisor allows it. To let one command or tool through, allow it by name in your global `opencode.json`.
+- `/apex-guard` labels these asks `risk <class>: …` instead of `swarm: …`, and the advisor's session rotates once because its instructions changed.
 
 ## [2.5.7] — 2027-01-01
 

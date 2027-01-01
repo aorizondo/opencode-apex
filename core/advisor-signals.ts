@@ -122,8 +122,10 @@ export function topicShift(lines: readonly string[], topic: string | undefined):
   // never rewrites the topic; the first substantive user message decides.
   let text: string | undefined
   for (const entry of lines) {
-    if (!entry.startsWith("[user] ")) continue
-    const candidate = entry.slice("[user] ".length).trim()
+    // An unmarked message (the terminal client) names the task as well as a marked one: the topic authorises nothing.
+    const label = ["[user] ", "[unmarked] "].find((known) => entry.startsWith(known))
+    if (label === undefined) continue
+    const candidate = entry.slice(label.length).trim()
     if (titleWords(candidate).size >= 2) {
       text = candidate
       break

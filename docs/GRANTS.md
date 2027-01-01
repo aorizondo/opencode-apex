@@ -36,9 +36,13 @@ Look at what apex remembers, in OpenCode:
 | `shell` | The exact command, or `<cmd> *` for plain read-only commands with simple arguments |
 | `external_directory` | The project root (never the session directory or a parent of it) |
 | `read`, `edit`, `write`, `patch` | The exact file |
-| `webfetch` | The origin of the URL, or the exact URL when the host is `localhost`, private, `*.internal` or an IP address. From the advisor: only a GET or HEAD allow is remembered, and it covers only GET and HEAD (a grant from before 2.5.3 counts as GET/HEAD); a POST, PUT, PATCH or DELETE is asked every time. Your own "once" covers any method |
+| `webfetch` | The origin of the URL, or the exact URL when the host is `localhost`, private, `*.internal` or an IP address. A GET or HEAD covers only GET and HEAD. Your own "once" on another method covers only that method; from the advisor, a POST, PUT, PATCH or DELETE is asked every time. An older grant with no method counts as GET and HEAD |
+
+What you approve lasts `ttlDays` and each use extends it. What the advisor allowed lasts 24 hours from that moment, and using it does not extend it; when you approve the same thing yourself, the grant becomes yours. What it allows in the [risk classes](SWARM.md#risk-classes) `publish-push`, `deploy`, `upload-exfil`, `credentials` and `external-messaging`, when you turned them on, is never remembered, and neither is its allow of any call that needs [your own words](ADVISOR.md#who-can-authorise): only a grant of yours answers those.
 
 Never remembered: destructive commands; commands with quotes, `$`, `*` or shell wrappers; names that look like secrets; any other action. A deny, an `ask` forced by a [guard](GUARD.md) rule or by a parallel session, and a request that carries a reason are never turned into allow.
+
+For a [risk class](SWARM.md#risk-classes) set to `person`, only a grant **you** made for exactly the same command, file, folder or address answers. What the advisor allowed, the safe profile, `grants.allow` and your wider grants (`git log *`, a whole site, a project root for one of its folders) do not. So a `webfetch` to a public site, which is remembered as the whole site, asks every time.
 
 A folder where writing means running code is never granted, however it is reached: Claude Code's config and install, autostart and git config, the homes of package managers and runtimes (npm, bun, cargo, rustup, nvm, deno, pyenv), the whole cache, and system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`).
 
@@ -55,11 +59,11 @@ The profile does not save what it allows as grants, and does not cover a request
 
 `grants.profileTests: true` also lets these exact commands run: `npm test`, `npm run test`, `bun test`, `bun run test`, `pnpm test`, `yarn test`, `pytest`, `go test ./...`, `cargo test`. Tests run project code, so it is off by default.
 
-`grants.allow` adds your own entries, `{ "action": "shell", "pattern": "make lint" }`. They go through the same checks as grants: a bare `*`, destructive or sensitive rules and folders apex would not grant are ignored, with a log line. A webfetch entry takes `https://host/*` for a public host, or an exact URL.
+`grants.allow` adds your own entries, `{ "action": "shell", "pattern": "make lint" }`. They go through the same checks as grants: a bare `*`, destructive or sensitive rules and folders apex would not grant are ignored, with a log line. A webfetch entry takes `https://host/*` for a public host, or an exact URL, and covers every method.
 
 ## Options
 
-All keys are in [All settings](CONFIG.md#all-settings) under `grants`: `enabled`, `fromUser`, `fromAdvisor`, `ttlDays` (sliding: each use extends it; `0` means no expiry), `maxPerProject`, `profile`, `profileTests`, `allow`.
+All keys are in [All settings](CONFIG.md#all-settings) under `grants`: `enabled`, `fromUser`, `fromAdvisor`, `ttlDays` (for what you approved; sliding: each use extends it; `0` means no expiry), `maxPerProject`, `profile`, `profileTests`, `allow`.
 
 `/apex-grants stats` shows, per project and day (30 days kept), how many requests the profile, the grants, the advisor and you settled, and how you answered ("once", "always", "reject").
 

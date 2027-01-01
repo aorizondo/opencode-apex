@@ -1,9 +1,11 @@
 /** `/advisor-stats` and the two forms of the permission advisor (core/advisor-stats.ts, core/advisor-forms.ts). */
 export const EN = {
+  notRecognised:
+    "[apex · advisor] apex cannot tell which messages you typed, because its part in the OpenCode window is not running. Until it is, apex will ask you more often before commands that delete, publish or send something. In OpenCode Desktop or Web, reload the window and press Enable when it asks about apex. In the terminal or on the phone this is normal: there, apex always asks. You will see this once per version.",
   head: "[apex · advisor] last {total} evaluations (max {max} in the log)",
   decisions: "decisions: {n} (allow {allow} · deny {deny}) · from cache: {cached}",
   latency: " · average latency: {ms} ms",
-  none: "no decision (timeout or error): {none} · skipped by breaker: {skipped}",
+  none: "no decision (timeout or error): {none} · left to you: {deferred} · skipped by breaker: {skipped}",
   defaultModel: "(OpenCode default model)",
   model: "model in use: {model} · candidate {candidate}",
   breaker: "consecutive failures: {failures} · breaker: {state} · times opened: {trips}",
@@ -57,10 +59,12 @@ export const EN = {
 }
 
 export const ES: Record<keyof typeof EN, string> = {
+  notRecognised:
+    "[apex · advisor] apex no puede saber qué mensajes has escrito tú, porque su parte en la ventana de OpenCode no está funcionando. Mientras tanto te preguntará más veces antes de órdenes que borran, publican o envían algo. En OpenCode Desktop o Web, recarga la ventana y pulsa Enable cuando te pregunte por apex. En la terminal o en el móvil es normal: ahí apex siempre pregunta. Verás este aviso una vez por versión.",
   head: "[apex · asesor] últimas {total} evaluaciones (el registro guarda {max} como máximo)",
   decisions: "decisiones: {n} (permitidas {allow} · denegadas {deny}) · de la caché: {cached}",
   latency: " · tiempo medio: {ms} ms",
-  none: "sin decisión (tiempo agotado o error): {none} · saltadas por la pausa: {skipped}",
+  none: "sin decisión (tiempo agotado o error): {none} · te las dejó a ti: {deferred} · saltadas por la pausa: {skipped}",
   defaultModel: "(el modelo por defecto de OpenCode)",
   model: "modelo en uso: {model} · candidato {candidate}",
   breaker: "fallos seguidos: {failures} · pausa por fallos: {state} · veces en pausa: {trips}",

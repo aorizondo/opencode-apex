@@ -51,8 +51,10 @@ export type AskReason =
   | "muted"
   | "timeout"
   | "not-decisive"
+  | "deferred"
+  | "person-class"
   | "none"
-export const ASK_REASONS: readonly AskReason[] = ["safe-default", "filtered-action", "collision", "breaker", "muted", "timeout", "not-decisive", "none"]
+export const ASK_REASONS: readonly AskReason[] = ["safe-default", "filtered-action", "collision", "breaker", "muted", "timeout", "not-decisive", "deferred", "person-class", "none"]
 export type SessionKind = "root" | "child" | "helper" | "unknown"
 export type RequestEnd = "once" | "always" | "reject" | "gone"
 export const REQUEST_ENDS: readonly RequestEnd[] = ["once", "always", "reject", "gone"]
@@ -534,7 +536,7 @@ export function parseRecord(text: string): ReadLine[] {
 
 export function summarizeRecord(lines: readonly ReadLine[]): RecordSummary {
   const ends: Record<RequestEnd | Other, number> = { once: 0, always: 0, reject: 0, gone: 0, other: 0 }
-  const reasons: Record<AskReason | Other, number> = { "safe-default": 0, "filtered-action": 0, collision: 0, breaker: 0, muted: 0, timeout: 0, "not-decisive": 0, none: 0, other: 0 }
+  const reasons: Record<AskReason | Other, number> = { "safe-default": 0, "filtered-action": 0, collision: 0, breaker: 0, muted: 0, timeout: 0, "not-decisive": 0, deferred: 0, "person-class": 0, none: 0, other: 0 }
   const fastBy = new Map<string, number>()
   let fast = 0
   let fastOnce = 0

@@ -7,6 +7,7 @@
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const grants = await import(`${APEX}/core/grants.ts`)
+const { setClassifier } = await import(`${APEX}/core/risk-mark.ts`)
 const forced = await import(`${APEX}/core/forced-ask.ts`)
 const { defaultGrantsConfig, loadApexConfig } = await import(`${APEX}/core/config.ts`)
 const { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readFileSync } = await import("node:fs")
@@ -207,6 +208,20 @@ function candidate(action: string, pattern: string): { action: string; pattern: 
   check("caducidad deslizante: el uso la alarga", touched.expiresAt === NOW + 19 * DAY && touched.hits === 1)
   const forever = grants.addGrants([], [candidate("external_directory", "/work/forever/*")], NOW, { ttlDays: 0, maxPerProject: 10 })
   check("ttl 0 → sin caducidad", forever[0]?.expiresAt === grants.NO_EXPIRY)
+  // What the advisor allowed: 24 h from its creation, whatever the ttl, and using it changes nothing.
+  const adv = (action = "external_directory", pattern = "/work/adv/*") => ({ action, pattern, source: "advisor" as const })
+  const HOUR = 60 * 60 * 1000
+  const allowed = grants.addGrants([], [adv()], NOW, OPTS)
+  check("advisor grant: ends 24 h after its creation", allowed[0]?.expiresAt === NOW + DAY)
+  check("advisor grant: 24 h with no expiry configured too", grants.addGrants([], [adv()], NOW, { ttlDays: 0, maxPerProject: 10 })[0]?.expiresAt === NOW + DAY)
+  const used = grants.touchGrant({ ...allowed[0] }, NOW + 23 * HOUR, 14)
+  check("advisor grant: using it does not extend it", used.expiresAt === NOW + DAY && used.hits === 1)
+  check("advisor grant: gone after 24 h, used or not", grants.liveGrants([used], NOW + 25 * HOUR, 14).length === 0 && grants.liveGrants([used], NOW + 23 * HOUR, 14).length === 1)
+  check("advisor grant: a new allow while it lives does not extend it", grants.addGrants(allowed, [adv()], NOW + 23 * HOUR, OPTS)[0]?.expiresAt === NOW + DAY)
+  check("advisor grant stored by an older version (14 days): ends 24 h after its creation", grants.liveGrants([{ ...allowed[0], expiresAt: NOW + 14 * DAY }], NOW + 25 * HOUR, 14).length === 0)
+  const taken = grants.addGrants(allowed, [candidate("external_directory", "/work/adv/*")], NOW + HOUR, OPTS)
+  check("the person's approval replaces the advisor's grant", taken.length === 1 && taken[0]?.source === "user" && taken[0]?.expiresAt === NOW + HOUR + 14 * DAY)
+  check("an advisor allow never extends the person's grant", grants.addGrants(list, [adv("external_directory", "/work/repo/*")], NOW + DAY, OPTS)[0]?.expiresAt === NOW + 14 * DAY)
   check("sin caducidad sigue viva años después", grants.liveGrants(forever, NOW + 3650 * DAY).length === 1)
   check("caducado → fuera", grants.liveGrants(list, NOW + 15 * DAY).length === 0)
   const capped = grants.liveGrants(forever, NOW, 14)
@@ -895,7 +910,7 @@ console.log("contador por nivel")
   check("resumen: una petición no cubierta se marca y se recupera una vez", (statsMod.markUncovered("kk", NOW), statsMod.takeUncovered("kk", NOW)) === true && statsMod.takeUncovered("kk", NOW) === false)
 }
 
-console.log("webfetch: an advisor grant carries the method (2.5.3)")
+console.log("webfetch: a grant carries the method")
 {
   const { Effect } = await import("effect")
   const URL_ = "https://api.example.com/items"
@@ -908,7 +923,9 @@ console.log("webfetch: an advisor grant carries the method (2.5.3)")
     const ctxFor = (projectID: string) =>
       ({ location: { directory: scratch }, session: { get: () => Effect.succeed({ projectID, directory: scratch }) } }) as any
     const cfg = { ...defaultGrantsConfig(), enabled: true, fromAdvisor: true }
-    await grants.recordAdvisorGrant(ctxFor("adv_get"), { sessionID: "ses_adv_get", action: "webfetch", resources: [URL_], metadata: { method: "GET", url: URL_ } }, cfg)
+    // As the risk hook leaves it: no class (core/risk-mark.ts). Without the hook the advisor makes no grant.
+    const judged = <T extends object>(event: T): T => (setClassifier(event, () => []), event)
+    await grants.recordAdvisorGrant(ctxFor("adv_get"), judged({ sessionID: "ses_adv_get", action: "webfetch", resources: [URL_], metadata: { method: "GET", url: URL_ } }), cfg)
     const got = grants.readGrantFile(grants.grantsFile("project:adv_get")).grants
     check("advisor GET allow → one webfetch grant for the origin", got.length === 1 && got[0]?.pattern === "https://api.example.com/*")
     const postAfterGet = fetchEv("POST")
@@ -921,7 +938,7 @@ console.log("webfetch: an advisor grant carries the method (2.5.3)")
     check("advisor GET allow still covers GET and HEAD to that origin", getAgain.effect === "allow" && headAgain.effect === "allow")
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       const project = `adv_${method.toLowerCase()}`
-      await grants.recordAdvisorGrant(ctxFor(project), { sessionID: `ses_${project}`, action: "webfetch", resources: [URL_], metadata: { method, url: URL_ } }, cfg)
+      await grants.recordAdvisorGrant(ctxFor(project), judged({ sessionID: `ses_${project}`, action: "webfetch", resources: [URL_], metadata: { method, url: URL_ } }), cfg)
       check(`advisor ${method} allow creates no grant`, grants.readGrantFile(grants.grantsFile(`project:${project}`)).grants.length === 0)
     }
   } finally {
@@ -929,7 +946,7 @@ console.log("webfetch: an advisor grant carries the method (2.5.3)")
     else process.env.XDG_STATE_HOME = savedState
     rmSync(stateHome, { recursive: true, force: true })
   }
-  // A grant stored by 2.5.2 has no methods: from the advisor it counts as GET/HEAD only.
+  // A stored grant without methods counts as GET/HEAD only: what was approved then is unknown.
   const old = { id: "old1", action: "webfetch", pattern: "https://api.example.com/*", source: "advisor", createdAt: 0, lastUsedAt: 0, expiresAt: NOW + DAY, hits: 0 }
   const postOld = fetchEv("POST")
   grants.applyGrantsToEvent(postOld, [old], paths)
@@ -937,13 +954,33 @@ console.log("webfetch: an advisor grant carries the method (2.5.3)")
   const getOld = fetchEv("GET")
   grants.applyGrantsToEvent(getOld, [old], paths)
   check("old method-less advisor grant still covers a GET", getOld.effect === "allow")
-  // A person's grant keeps the behaviour before 2.5.3: any method.
-  const person = grants.addGrants([], grants.grantsFromOnce("webfetch", [URL_], paths, { source: "user" }) ?? [], NOW, OPTS)
-  const postPerson = fetchEv("POST")
-  grants.applyGrantsToEvent(postPerson, person, paths)
-  check("person's webfetch grant has no methods and covers a POST (unchanged)", person[0]?.methods === undefined && postPerson.effect === "allow")
-  const both = grants.addGrants(person, grants.grantsFromOnce("webfetch", [URL_], paths, { source: "advisor", method: "GET" }) ?? [], NOW, OPTS)
-  check("advisor GET grant does not merge into a person's grant for the same origin", both.length === 2)
+  // A person's grant too, asked and answered on the bus as in OpenCode: a "once" on a GET is not a "once" on a POST.
+  const effectWith = (method: string, list: any[]) => {
+    const e = fetchEv(method)
+    grants.applyGrantsToEvent(e, list, paths)
+    return e.effect
+  }
+  const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+  const covered = (list: any[]) => METHODS.filter((method) => effectWith(method, list) === "allow").join()
+  let asks = 0
+  const personOnce = async (metadata: Record<string, unknown> | undefined) => {
+    const id = `per_wf${++asks}`
+    const key = `project:person_wf${asks}`
+    const opts = { directory: scratch, fromUser: true, ttlDays: 14, maxPerProject: 50, paths, base, sessionFor: async () => ({ key, directory: scratch }) }
+    await grants.handlePermissionEvent({ type: "permission.asked", id: `evt_a${id}`, location: { directory: scratch }, data: { id, sessionID: "ses_wf", action: "webfetch", resources: [URL_], ...(metadata ? { metadata } : {}) } } as any, opts as any)
+    await grants.handlePermissionEvent({ type: "permission.replied", id: `evt_r${id}`, location: { directory: scratch }, data: { sessionID: "ses_wf", requestID: id, reply: "once" } } as any, opts as any)
+    return grants.readGrantFile(grants.grantsFile(key, base)).grants
+  }
+  const personGet = await personOnce({ method: "GET", url: URL_ })
+  check("person's once on a GET covers GET and HEAD, never a write", personGet.length === 1 && covered(personGet) === "GET,HEAD")
+  check("a request with no method is a GET", covered(await personOnce(undefined)) === "GET,HEAD")
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) check(`person's once on a ${method} covers only ${method}`, covered(await personOnce({ method, url: URL_ })) === method)
+  check("a person's grant stored before without methods covers only reads", covered([{ ...old, source: "user" }]) === "GET,HEAD")
+  const listed = grants.validateAllowList([{ action: "webfetch", pattern: "https://api.example.com/*" }], paths).valid
+  check("a grants.allow entry of the config still covers every method", covered(listed) === METHODS.join())
+  const getGrant = grants.grantsFromOnce("webfetch", [URL_], paths, { source: "user" }) ?? []
+  const postGrant = grants.grantsFromOnce("webfetch", [URL_], paths, { source: "user", method: "POST" }) ?? []
+  check("a GET grant and a POST grant for one origin are kept apart", grants.addGrants(grants.addGrants([], getGrant, NOW, OPTS), postGrant, NOW, OPTS).length === 2)
   // The methods survive the grant file; a stored grant with malformed methods is not read (it could not be matched safely).
   {
     const file = grants.grantsFile("project:methods", base)

@@ -51,6 +51,8 @@ import { memoryForkRoot } from "./memory-fork.js"
 import { pluginLog } from "./plugin-log.js"
 import { sayHidden } from "./hidden-messages.js"
 import { isForcedAsk, markForcedAsk, wasForced } from "./forced-ask.js"
+import { riskOf } from "./advisor-risk.js"
+import { isOneUse, riskMarkOf } from "./risk-mark.js"
 import { isForeignEvent } from "../events.js"
 import { personSay, sayN } from "./speaking.js"
 import { EN, ES } from "./text/grants-text.js"
@@ -73,8 +75,8 @@ export interface Grant {
   readonly sessionID?: string
   readonly agent?: string
   /**
-   * webfetch only: the HTTP methods the grant covers. An advisor allow of a GET or HEAD stores `["GET", "HEAD"]`.
-   * Absent: a person's grant covers any method (as before 2.5.3); an advisor grant stored by 2.5.2 counts as GET/HEAD.
+   * webfetch only: the HTTP methods the grant covers. Approving a GET or HEAD stores `["GET", "HEAD"]`; a person's
+   * approval of another method stores that one. Absent, in a stored grant: GET and HEAD.
    */
   readonly methods?: readonly string[]
 }
@@ -106,6 +108,8 @@ export interface GrantPaths {
 }
 
 export const NO_EXPIRY = Number.MAX_SAFE_INTEGER
+/** Start of the id of a `grants.allow` entry of the config. Stored grants have a UUID. */
+const ALLOW_ID = "allow:"
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 /** Un acierto solo reescribe el store si el último uso tiene más de esto. */
@@ -569,7 +573,7 @@ function urlPattern(resource: string): string | undefined {
   }
 }
 
-/** Methods that only read: the only ones an advisor allow may turn into a webfetch grant. */
+/** Methods that only read: the only ones an advisor allow may turn into a webfetch grant, and what a GET approval covers. */
 export const WEBFETCH_READ_METHODS: readonly string[] = ["GET", "HEAD"]
 
 /**
@@ -583,13 +587,14 @@ export function webfetchMethod(metadata: Record<string, unknown> | undefined): s
 }
 
 /**
- * Methods a webfetch grant covers, or undefined for any method. A person's grant without `methods` keeps the
- * behaviour before 2.5.3 (any method); an advisor grant without them was stored by 2.5.2 and counts as GET/HEAD.
+ * Methods a webfetch grant covers, or undefined for any method. A stored grant without `methods` is from before they were
+ * written for that source: what was approved then is unknown, so it counts as GET/HEAD. A `grants.allow` entry of the
+ * config (not stored, id `allow:<n>`) covers any method.
  */
-export function grantMethods(grant: Pick<Grant, "action" | "source" | "methods">): readonly string[] | undefined {
+export function grantMethods(grant: Pick<Grant, "action" | "methods"> & { readonly id?: string }): readonly string[] | undefined {
   if (grant.action !== "webfetch") return undefined
   if (grant.methods) return grant.methods
-  return grant.source === "advisor" ? WEBFETCH_READ_METHODS : undefined
+  return grant.id?.startsWith(ALLOW_ID) ? undefined : WEBFETCH_READ_METHODS
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +666,7 @@ export interface GrantOrigin {
   readonly agent?: string
   /** El evento trae `metadata.reason` (comando opaco): nunca se concede. */
   readonly opaque?: boolean
-  /** webfetch from the advisor: the request's method. Only GET or HEAD makes a grant, limited to GET/HEAD. */
+  /** webfetch: the request's method (GET when absent). The grant covers only it, or GET and HEAD for either of them. */
   readonly method?: string
 }
 
@@ -672,8 +677,9 @@ export interface GrantOrigin {
 export function grantsFromOnce(action: string, resources: readonly string[], paths: GrantPaths, origin: GrantOrigin): NewGrant[] | undefined {
   if (resources.length === 0 || origin.opaque) return undefined
   // An advisor allow of a webfetch covers only reads: a POST, PUT, PATCH or DELETE is asked again every time.
-  const readOnly = action === "webfetch" && origin.source === "advisor"
-  if (readOnly && !WEBFETCH_READ_METHODS.includes((origin.method ?? "GET").toUpperCase())) return undefined
+  const method = (origin.method ?? "GET").toUpperCase()
+  const reads = WEBFETCH_READ_METHODS.includes(method)
+  if (action === "webfetch" && origin.source === "advisor" && !reads) return undefined
   const out: NewGrant[] = []
   for (const resource of resources) {
     const pattern = derivePattern(action, resource, paths)
@@ -685,7 +691,7 @@ export function grantsFromOnce(action: string, resources: readonly string[], pat
         source: origin.source,
         ...(origin.sessionID ? { sessionID: origin.sessionID } : {}),
         ...(origin.agent ? { agent: origin.agent } : {}),
-        ...(readOnly ? { methods: WEBFETCH_READ_METHODS } : {}),
+        ...(action === "webfetch" ? { methods: reads ? WEBFETCH_READ_METHODS : [method] } : {}),
       })
     }
   }
@@ -696,7 +702,12 @@ export function grantsFromOnce(action: string, resources: readonly string[], pat
 export function grantsForReply(reply: unknown, asked: AskedRequest, paths: GrantPaths): NewGrant[] | undefined {
   // «Siempre» también crea los grants estrechos; lo amplio que guardó OpenCode se limpia aparte (onAlways).
   if ((reply !== "once" && reply !== "always") || asked.blocked) return undefined
-  return grantsFromOnce(asked.action, asked.resources, paths, { source: "user", sessionID: asked.sessionID, opaque: asked.opaque })
+  return grantsFromOnce(asked.action, asked.resources, paths, {
+    source: "user",
+    sessionID: asked.sessionID,
+    opaque: asked.opaque,
+    ...(asked.method ? { method: asked.method } : {}),
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -798,14 +809,27 @@ export function expiresFrom(now: number, ttlDays: number): number {
   return ttlDays <= 0 ? NO_EXPIRY : now + ttlDays * DAY_MS
 }
 
+/** What the advisor allowed lasts this long from its creation, whatever `grants.ttlDays` says. Using it does not extend it. */
+export const ADVISOR_GRANT_MS = DAY_MS
+
+/** When a grant of this source ends, if it is approved (or used) now. An advisor grant counts from its creation. */
+function endOf(grant: Pick<Grant, "source" | "createdAt">, now: number, ttlDays: number): number {
+  const sliding = expiresFrom(now, ttlDays)
+  return grant.source === "advisor" ? Math.min(sliding, grant.createdAt + ADVISOR_GRANT_MS) : sliding
+}
+
 /**
  * Grants vivos. Con `ttlDays > 0` la caducidad se limita a `now + ttl` al leer, así que un
- * `NO_EXPIRY` creado con ttl 0 deja de ser eterno si luego se configura una caducidad.
+ * `NO_EXPIRY` creado con ttl 0 deja de ser eterno si luego se configura una caducidad. An advisor grant, also one stored
+ * before the 24 h limit, ends ADVISOR_GRANT_MS after its creation.
  */
 export function liveGrants(grants: readonly Grant[], now: number, ttlDays = 0): Grant[] {
   return grants
+    .map((g) => {
+      const end = endOf(g, now, ttlDays)
+      return g.expiresAt > end ? { ...g, expiresAt: end } : g
+    })
     .filter((g) => g.expiresAt > now)
-    .map((g) => (ttlDays > 0 && g.expiresAt > now + ttlDays * DAY_MS ? { ...g, expiresAt: now + ttlDays * DAY_MS } : g))
 }
 
 /** Expulsa lo menos usado (menos hits, luego el más antiguo en uso) hasta el tope. Mantiene el orden. */
@@ -818,17 +842,18 @@ export function capGrants(grants: readonly Grant[], maxPerProject: number): Gran
   return grants.filter((g) => !drop.has(g.id))
 }
 
-/** Caducidad deslizante: cada uso alarga la vida hasta `ttlDays` desde ahora. */
+/** Caducidad deslizante: cada uso alarga la vida hasta `ttlDays` desde ahora. Not for an advisor grant. */
 export function touchGrant(grant: Grant, now: number, ttlDays: number): Grant {
   grant.lastUsedAt = now
   grant.hits += 1
-  grant.expiresAt = Math.max(grant.expiresAt, expiresFrom(now, ttlDays))
+  grant.expiresAt = grant.source === "advisor" ? Math.min(grant.expiresAt, endOf(grant, now, ttlDays)) : Math.max(grant.expiresAt, expiresFrom(now, ttlDays))
   return grant
 }
 
 /**
  * Añade grants. Sin duplicados por (action, pattern): si ya existe, solo alarga su caducidad.
- * Descarta los caducados y aplica el tope por proyecto.
+ * Descarta los caducados y aplica el tope por proyecto. An advisor allow never extends anything; the person's approval of
+ * what the advisor had allowed replaces that grant with one of theirs.
  */
 export function addGrants(
   list: readonly Grant[],
@@ -838,13 +863,15 @@ export function addGrants(
 ): Grant[] {
   const next = liveGrants(list, now, options.ttlDays).map((g) => ({ ...g }))
   for (const candidate of candidates) {
-    // Same methods too: an advisor GET/HEAD grant must not swallow a person's grant for any method, or the reverse.
+    // Same methods too: a GET/HEAD grant must not swallow one for another method, or the reverse.
     const sameMethods = (g: Grant) => (grantMethods(g) ?? []).join(",") === (grantMethods(candidate) ?? []).join(",")
     const existing = next.find((g) => g.action === candidate.action && g.pattern === candidate.pattern && sameMethods(g))
-    if (existing) {
+    if (existing && candidate.source === "advisor") continue
+    if (existing?.source === "user") {
       existing.expiresAt = Math.max(existing.expiresAt, expiresFrom(now, options.ttlDays))
       continue
     }
+    if (existing) next.splice(next.indexOf(existing), 1)
     next.push({
       id: randomUUID(),
       action: candidate.action,
@@ -852,7 +879,7 @@ export function addGrants(
       source: candidate.source,
       createdAt: now,
       lastUsedAt: now,
-      expiresAt: expiresFrom(now, options.ttlDays),
+      expiresAt: endOf({ source: candidate.source, createdAt: now }, now, options.ttlDays),
       hits: 0,
       ...(candidate.sessionID ? { sessionID: candidate.sessionID } : {}),
       ...(candidate.agent ? { agent: candidate.agent } : {}),
@@ -1026,7 +1053,7 @@ export function validateAllowList(
       ok = !pattern.includes("*") && derivePattern(entry.action, pattern, paths) === pattern
     }
     if (!ok) return reject("not a rule apex would grant (destructive, sensitive or off the list)")
-    valid.push({ id: `allow:${index}`, action: entry.action, pattern, source: "user", createdAt: 0, lastUsedAt: 0, expiresAt: NO_EXPIRY, hits: 0 })
+    valid.push({ id: `${ALLOW_ID}${index}`, action: entry.action, pattern, source: "user", createdAt: 0, lastUsedAt: 0, expiresAt: NO_EXPIRY, hits: 0 })
   })
   return { valid, rejected }
 }
@@ -1186,6 +1213,17 @@ export function applyGrantsToEvent(event: EvaluationEvent, grants: readonly Gran
   return matched
 }
 
+/**
+ * The grants the person made for exactly these resources, or none when one of them has no such grant. A wider one
+ * (`git log *`, `https://host/*`, the root of a project for one of its folders) is apex's generalisation of their answer, not
+ * their answer.
+ */
+export function personsExactGrants(grants: readonly Grant[], action: string, resources: readonly string[]): Grant[] {
+  const own = grants.filter((grant) => grant.source === "user" && grant.action === action)
+  const exact = resources.map((resource) => own.filter((grant) => grant.pattern === resource.trim()))
+  return exact.every((found) => found.length > 0) ? exact.flat() : []
+}
+
 /** Caché de lecturas del store por fichero, validada por mtime y tamaño (varias instancias escriben). */
 const readCache = new Map<string, { stamp: string; store: GrantStore }>()
 
@@ -1240,8 +1278,15 @@ export async function evaluateWithGrants(
   const statsPath = statsFile(grantsDirectory(opts.base))
   const now = Date.now()
   const store = readStoreCached(file)
+  // A risk class that only the person answers: neither the profile, nor what the advisor allowed, nor a grant wider than
+  // this very request may answer for them.
+  const personOnly = riskMarkOf(event)?.route === "person"
   // 1) Grants guardados: lo que la persona ya concedió (o el advisor permitió).
-  const grants = liveGrants(store.grants, now, opts.ttlDays)
+  // What needs the person's own words (core/advisor-risk.ts), or goes out or reads secrets: an earlier allow of the advisor was for that one call.
+  const all = liveGrants(store.grants, now, opts.ttlDays)
+  const advised = all.some((grant) => grant.source === "advisor") && !isOneUse(event) && riskOf(event) === undefined
+  const live = all.filter((grant) => grant.source === "user" || advised)
+  const grants = personOnly ? personsExactGrants(live, event.action, event.resources) : live
   const used = grants.length > 0 ? applyGrantsToEvent(event, grants, paths) : undefined
   if (used) {
     pluginLog("info", `[apex.grants] ${event.action} allowed by grant (${used.map((g) => g.pattern).join(", ")})`)
@@ -1254,7 +1299,7 @@ export async function evaluateWithGrants(
     return
   }
   // 2) Perfil seguro: lo que apex permite de serie. No se guarda como grant.
-  if (opts.profile.enabled && profileAllows(event, paths, { tests: opts.profile.tests === true, allow: opts.profile.allow })) {
+  if (!personOnly && opts.profile.enabled && profileAllows(event, paths, { tests: opts.profile.tests === true, allow: opts.profile.allow })) {
     event.effect = "allow"
     pluginLog("info", `[apex.grants] ${event.action} allowed by profile (${event.resources.join(", ")})`)
     bump(statsPath, session.key, "profile", now)
@@ -1277,6 +1322,8 @@ export interface AskedRequest {
   /** Petición forzada (guard o choque) o comando opaco: no crea grant aunque se conceda una vez. */
   readonly blocked: boolean
   readonly opaque: boolean
+  /** webfetch: the method asked for (see `webfetchMethod`). */
+  readonly method?: string
   /** Patrones que OpenCode guardaría con «siempre» (campo `save` del permission.asked). */
   readonly save: readonly string[]
   /** Clave de la petición (ver requestKey), para casarla con lo que vio el hook. */
@@ -1353,7 +1400,8 @@ export async function handlePermissionEvent(
     const blocked = opaque || wasForced(sessionID, action, resources)
     const save = Array.isArray(data.save) ? data.save.filter((p): p is string => typeof p === "string") : []
     const key = requestKey(sessionID, data.source, action, resources)
-    rememberAsked(id, { sessionID, action, resources, blocked, opaque, save, key })
+    const method = action === "webfetch" ? { method: webfetchMethod(data.metadata as Record<string, unknown> | undefined) } : {}
+    rememberAsked(id, { sessionID, action, resources, blocked, opaque, ...method, save, key })
     // El contador lo cuenta una sola instancia del bus (el bus es global).
     if (claimForInstance(event, "grants.stats")) {
       const session = await opts.sessionFor(sessionID)
@@ -1405,7 +1453,7 @@ export async function recordAdvisorGrant(
   config: GrantsConfig,
 ): Promise<void> {
   try {
-    if (isForcedAsk(event)) return
+    if (isForcedAsk(event) || isOneUse(event) || riskOf(event) !== undefined) return
     const session = await sessionInfoFor(ctx, event.sessionID)
     const paths = withSession(defaultGrantPaths(session.directory), session.directory)
     const grants = grantsFromOnce(event.action, event.resources, paths, {

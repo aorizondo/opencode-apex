@@ -7,6 +7,9 @@
  *             and what the person presses), POST <link>/offer (its WebRTC offer; the reply is the answer).
  *   daemon  → the OpenCode server brokers the offer (core/voice/web-broker.ts). The audio goes from the browser to the voice server.
  *
+ *   room    → GET <path of the calls>/room: OpenCode Web with the call in a bar (daemon/call-room.ts), and GET / from a proxy that enters by it. Only with
+ *             voice.call.web.url and .port: its port opens when apex loads (`keepRoom`), and until the first call it serves nothing but this.
+ *
  * Its listener serves these routes and nothing else. No key, address or password of a server reaches the page; the token and what is said
  * are never logged. The page owns the call: when it goes away the call ends, whatever the OpenCode windows do.
  */
@@ -15,9 +18,10 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { type CallSnapshot } from "../core/voice/call.js"
 import type { CallTarget } from "../core/voice/call-config.js"
-import { brokerSession, webAddress, webTarget, type AskServer, type CallFailure, type WebCallSettings } from "../core/voice/web-broker.js"
+import { brokerSession, webAddress, webTarget, type AskServer, type CallFailure, type WebAddress, type WebCallSettings } from "../core/voice/web-broker.js"
 import { FRAME_BYTES, type CallAudio, type CallContext, type CallManager, type CallSocket, type SocketHandlers, type StateReply } from "./call.js"
 import { callPage, invalidPage, pageHeaders } from "./call-page.js"
+import { entryAddress, plainAddress, roomHeaders, roomPage } from "./call-room.js"
 import { registerProtectedPort, unregisterProtectedPort } from "./ports.js"
 import { readPassword, type ServerTarget } from "./shared.js"
 
@@ -25,6 +29,8 @@ import { readPassword, type ServerTarget } from "./shared.js"
 export const MAX_OFFER = 64 * 1024
 const MAX_UP = 256 * 1024
 const MAX_PARTS = 32
+/** How long the room goes by what the settings said last. */
+const ROOM_CHECK_MS = 3_000
 /** The voice server takes no longer text than 2000 characters at once, and joins what follows quickly. */
 export const MAX_CONTENT = 1400
 /** Messages kept for a page whose link was cut for a moment. */
@@ -69,6 +75,13 @@ export interface WebCalls {
   pending(): StateReply | null
   /** A browser call is waiting or running. */
   busy(): boolean
+  /** The window of OpenCode whose bar holds the call right now: it leaves mute, hang up and "Keep the call" to it. Empty: none, or its page is not connected. */
+  bar(): string
+  /**
+   * Opens the port of the room when the settings ask for it, and keeps it. Called when the daemon starts and again every few seconds: a port that
+   * was still taken, or a setting that changed, is seen the next time. Says whether the room is served.
+   */
+  keepRoom(): Promise<boolean>
   /** Hangs up a call its page has not started. False: there is none. */
   stop(): boolean
   /** The call before was another kind: its state is the manager's. */
@@ -94,6 +107,12 @@ interface WebCall {
   stage: "page" | "mic" | "call"
   /** Which of the two took the line after Start: the small window, or the page again because the window never came. The first one keeps it. */
   side?: "window" | "page"
+  /** What the page says of its connection to the voice server while the call has not begun. */
+  link: string
+  /** The voice server said that the call started. Said again by the page until the call has begun, and taken once. */
+  begun: boolean
+  /** The window of OpenCode that has this call in the bar above it (daemon/call-room.ts), by the name its plugin gave it. */
+  bar: string
   /** The call manager took it. */
   started: boolean
   polledAt: number
@@ -171,7 +190,8 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
   let current: WebCall | undefined
   let beginning = false
   let timer: ReturnType<typeof setInterval> | undefined
-  let listener: { key: string; server: Server; port: number; prefix: string } | undefined
+  let listener: { key: string; server: Server; port: number; prefix: string; room: boolean } | undefined
+  let checked: { at: number; on: Promise<boolean> } | undefined
   let beat = 0
 
   // ---- To the page ------------------------------------------------------------------------------------------------
@@ -299,10 +319,25 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
 
   // ---- From the page ----------------------------------------------------------------------------------------------
 
+  /** An event of the voice server. The start of the session comes more than once, in case the first was lost. */
+  function fromServer(call: WebCall, text: string): void {
+    if (!call.handlers) return
+    if (/"type"\s*:\s*"session\.started"/.test(text)) {
+      if (call.begun) return
+      call.begun = true
+    }
+    call.handlers.message(text)
+  }
+
   function hear(call: WebCall, part: Obj): void {
     if (call.ended) return
+    if (typeof part.bar === "string") call.bar = /^[a-z0-9]{1,16}$/.test(part.bar) ? part.bar : ""
+    if (part.ping === true) {
+      if (typeof part.link === "string") call.link = part.link.replace(/[^a-z, -]/g, "").slice(0, 60)
+      if (typeof part.started === "string") fromServer(call, part.started)
+    }
     if (typeof part.event === "string") {
-      if (part.event.length <= MAX_OFFER && !part.event.includes('"session.output_audio.delta"')) call.handlers?.message(part.event)
+      if (part.event.length <= MAX_OFFER && !part.event.includes('"session.output_audio.delta"')) fromServer(call, part.event)
     } else if (part.silent === true) call.handlers?.message('{"type":"response.done"}')
     else if (typeof part.mic === "boolean") {
       call.micLive = part.mic
@@ -317,13 +352,19 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
     else if (typeof part.fail === "string") end(call, FAILS[part.fail] ?? FAILS.rtc!)
   }
 
+  /** What a call that did not begin in time was still waiting for. */
+  function missing(call: WebCall): CallFailure {
+    if (call.link === "connected") return { code: "no-start", text: "The voice server is connected, but it did not say that the call started." }
+    return { code: "no-link", text: `The browser did not connect to the voice server (${call.link || "its page said nothing of the connection"}).` }
+  }
+
   async function offer(call: WebCall, sdp: string): Promise<Obj> {
     call.stage = "call"
     const reply = new Promise<Obj>((done) => (call.answer = done))
     const started = await deps.manager().start({
       lang: call.request.lang,
       ...(call.request.context ? { context: call.request.context } : {}),
-      transport: { target: call.target, audio: () => audioOf(call), socket: (handlers) => socketOf(call, sdp, handlers) },
+      transport: { target: call.target, audio: () => audioOf(call), socket: (handlers) => socketOf(call, sdp, handlers), missing: () => missing(call) },
     })
     if ("error" in started) end(call, { code: started.code, text: started.error })
     else {
@@ -362,6 +403,26 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
     }
     const lang = request.headers["accept-language"] ?? "en"
     const path = /^(.*)\/([A-Za-z0-9_-]{43})(?:\/(down|up|offer))?\/?$/.exec((request.url ?? "/").split("?")[0]!)
+    if (!path && listener?.room) {
+      const [at, query = ""] = (request.url ?? "/").split("?") as [string, string?]
+      const room = at === `${listener.prefix}/room` || at === "/room"
+      // A proxy that sends OpenCode's own address here by mistake would go round for ever: that one is not answered with a way.
+      const entry = at === "/" && !new URLSearchParams(query).has("apex-room")
+      if ((room || entry) && request.method !== "GET") return reply(405)
+      if (room || entry) {
+        const on = await roomOn()
+        if (room && on) {
+          const nonce = randomBytes(16).toString("base64")
+          response.writeHead(200, roomHeaders(nonce))
+          response.end(roomPage(lang, nonce, { prefix: listener.prefix, query, home: new URLSearchParams(query).has("home") }))
+          return
+        }
+        // Turned off: whoever still comes here gets OpenCode, not an error.
+        response.writeHead(302, { location: entry ? entryAddress(listener.prefix, query, on) : plainAddress(query), "cache-control": "no-store", "referrer-policy": "no-referrer" })
+        response.end()
+        return
+      }
+    }
     // The reverse proxy may keep the path of voice.call.web.url or take it off.
     const ours = path !== null && (path[1] === "" || path[1] === listener?.prefix)
     const hash = ours ? digest(path[2]!) : undefined
@@ -395,7 +456,9 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
       if (call.page !== name) return reply(409)
       const asks = request.headers["x-apex-window"]
       const side = asks === "join" ? "window" : asks === "back" ? "page" : undefined
-      if (side !== undefined && side !== (call.side ??= side)) return reply(409)
+      if (side !== undefined) call.side ??= side
+      // One side holds the line: the other one, and a page that does not say which it is, do not take it.
+      if (call.side !== side) return reply(409)
       return down(call, request, response)
     }
     if (call.page !== name) return reply(409)
@@ -433,10 +496,17 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
 
   // ---- The listener -----------------------------------------------------------------------------------------------
 
-  async function listen(host: string, port: number, prefix: string): Promise<number | null> {
+  /** What the settings say of the room, asked at most every few seconds: anybody who reaches the port may ask for the page. */
+  function roomOn(): Promise<boolean> {
+    if (!checked || now() - checked.at > ROOM_CHECK_MS) checked = { at: now(), on: deps.settings().then((s) => s.enabled && s.web.enabled, () => false) }
+    return checked.on
+  }
+
+  async function listen(host: string, port: number, prefix: string, room: boolean): Promise<number | null> {
     const key = `${host}:${port}`
     if (listener?.key === key) {
       listener.prefix = prefix
+      listener.room = room
       return listener.port
     }
     closeListener()
@@ -453,7 +523,7 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
     })
     if (got === null) return null
     registerProtectedPort(got, "voice calls in the browser")
-    listener = { key, server, port: got, prefix }
+    listener = { key, server, port: got, prefix, room }
     return got
   }
 
@@ -465,10 +535,30 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
     listener = undefined
   }
 
+  /** Two that open at once would take the port from each other. */
+  let opening: Promise<unknown> = Promise.resolve()
+  function open(address: Extract<WebAddress, { ok: true }>): Promise<number | null> {
+    const next = opening.then(() => listen(address.host, address.port, address.prefix, address.origin !== undefined))
+    opening = next.catch(() => undefined)
+    return next
+  }
+
   const busy = (): boolean => beginning || (current !== undefined && !current.ended)
 
   return {
     busy,
+    bar: () => (current && !current.ended && current.stream ? current.bar : ""),
+
+    async keepRoom() {
+      const settings = await deps.settings().catch(() => undefined)
+      if (!settings?.enabled || !settings.web.enabled) return false
+      const address = webAddress(settings.web)
+      // Without the address of a proxy there is no OpenCode beside the page.
+      if (!address.ok || address.origin === undefined) return false
+      // A call keeps the port it has, whatever the settings say now.
+      if (busy() || deps.manager().active()) return listener?.room === true
+      return (await open(address)) !== null
+    },
 
     async begin(request) {
       if (busy() || deps.manager().active()) return { error: "A call is already running.", code: "in-call" }
@@ -481,12 +571,12 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
         if (!address.ok) return { error: address.failure.text, code: address.failure.code }
         const resolved = await webTarget(request.ask, settings.model)
         if (!resolved.ok) return { error: resolved.error, code: resolved.code }
-        const port = await listen(address.host, address.port, address.prefix)
+        const port = await open(address)
         if (port === null) return { error: `The port ${address.port} of voice.call.web.port is taken by another program.`, code: "web-port" }
         const token = randomBytes(32).toString("base64url")
         const origin = address.origin ?? `http://127.0.0.1:${port}`
         const at = now()
-        current = { hash: digest(token), target: resolved.target, request, origin, prefix: address.prefix, createdAt: at, openedAt: at, stage: "page", started: false, polledAt: at, heardAt: at, out: [], sent: 0, batch: 0, mutes: 0, told: "", micLive: false, endedAt: 0 }
+        current = { hash: digest(token), target: resolved.target, request, origin, prefix: address.prefix, createdAt: at, openedAt: at, stage: "page", started: false, polledAt: at, heardAt: at, out: [], sent: 0, batch: 0, mutes: 0, told: "", micLive: false, link: "", begun: false, bar: "", endedAt: 0 }
         calls.push(current)
         timer ??= setInterval(tick, limits.tickMs)
         timer.unref?.()

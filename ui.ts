@@ -27,7 +27,8 @@ import { resolveRootSessionID } from "./core/advisor-session.js"
 import { cancelForm, createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import { featureOff, hostHas } from "./core/compat.js"
 import { pluginLog } from "./core/plugin-log.js"
-import { createUiPresence, parsePresence } from "./core/ui-presence.js"
+import { createUiPresence, parsePresence, sharePresence, windowPresent } from "./core/ui-presence.js"
+import { attestTyped } from "./core/typed-ledger.js"
 import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
 import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type ClashChoice } from "./core/advisor-forms.js"
 import { renderSessionCard } from "./core/advisor-ask.js"
@@ -73,6 +74,9 @@ import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { registerHeardTool } from "./core/voice-call-heard-tool.js"
 import { livePersonaPort } from "./core/voice-call-persona.js"
 import { liveVocabulary } from "./core/voice-call-vocab.js"
+import { callDaemonPort } from "./core/voice-call-client.js"
+import { askForRoom } from "./core/voice-call-room.js"
+import { daemonHeldByCall } from "./core/daemon-client.js"
 import { learnFix, runningCall } from "./core/wb-voice-call-rpc.js"
 import { outboundRedact, redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
@@ -638,6 +642,8 @@ export function register(
     const presence = createUiPresence({
       onAttach: (client, instance) => pluginLog("info", `apex ui attached: ${client} (${instance})`),
     })
+    const unshare = sharePresence(presence)
+    yield* Effect.addFinalizer(() => Effect.sync(unshare))
 
     // --- Comando /apex-plan-approve -----------------------------------------------
     yield* ctx.command.transform((editor) => {
@@ -856,6 +862,8 @@ export function register(
           presence.report(parsed)
           return { status: "ok" }
         }),
+      // Lo que la persona mandó desde la caja de una ventana (core/typed-ledger.ts).
+      "typed.attest": (input: unknown) => Effect.sync(() => attestTyped(input, { isPresent: windowPresent })),
     } as never)
 
     emitSettings = (name, data) => {
@@ -890,6 +898,13 @@ export function register(
       start: () => startProposalsTimer(proposals, undefined, workbench.enabled),
     })
     yield* Effect.addFinalizer(() => Effect.sync(releaseProposals))
+
+    // OpenCode Web with the call in a bar (voice.call.web.url and .port): its page must be there before the first call. In the background, as it may start the daemon.
+    if (workbench.enabled()) {
+      let closed = false
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (closed = true)))
+      yield* Effect.promise(() => askForRoom(workbench.config().voice, callDaemonPort({ version: APEX_VERSION }), (line) => pluginLog("warn", `voice: ${line}`), { held: () => daemonHeldByCall(APEX_VERSION), stopped: () => closed }).catch(() => undefined)).pipe(Effect.forkScoped)
+    }
 
     // Cada commit correcto del plan (plan.ts, commitPlan) sale como `plan.updated`. Solo en vivo: un cliente
     // que llega tarde pide `plan.view`. Un fallo al emitir no toca el commit.

@@ -1343,6 +1343,11 @@ export const apexConfigSchema = z.object({
   })),
   grants: grantsConfigSchema.default(() => grantsConfigSchema.parse({})),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
+  // Risk classes (core/risk-classes.ts): who answers a class's asks. Global config only (SENSITIVE_CONFIG_PATHS). The ids are
+  // not checked here: an unknown one would invalidate the whole config. index.ts warns about it and it does nothing.
+  risk: z
+    .object({ classes: z.record(z.string(), z.enum(["advisor", "person", "off"])).default(() => ({})) })
+    .default(() => ({ classes: {} })),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
@@ -1772,6 +1777,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // 2.4.42: what the bridge lets through (events of other plugins are blocked by default) and where it runs
   "events.sources",
   "events.bridge",
+  // Which risky calls ask, and who answers: a repository must never lower a class.
+  "risk",
   "swarm.autoAllow",
   "swarm.safeDefaults",
   "swarm.fallbackProviders",

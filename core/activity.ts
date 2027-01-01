@@ -5,7 +5,7 @@
  *   - `[user]` the person's literal text: the only source with authority.
  *   - `[event]` a prompt apex delivered into the session (events, notes; core/apex-prompts.ts):
  *     data, not the person, and not a user turn.
- *   - `[unmarked]` (learning only, `ownWords`): a user message nothing marks as the person's or as another program's.
+ *   - `[unmarked]` (`ownWords`): a user message nothing marks as the person's or as another program's. No authority.
  *   - `[agent]` solo el texto final, truncado; nada de razonamiento.
  *   - `[tool]` nombre, argumentos resumidos y estado; el primer renglón del
  *     error si lo hay. Sin salidas. Llamadas idénticas seguidas, agrupadas («×N»).
@@ -107,6 +107,15 @@ export const TOOL_NAME_CLIP = 80
 /** Tope de renglones por mensaje: un turno con decenas de herramientas no se come el bloque. */
 export const MAX_LINES_PER_ITEM = 12
 
+const invisible = "\\p{Cf}*"
+/** A label of ours inside somebody's text, also with invisible characters in it or wide brackets. */
+const FORGED_LABEL = new RegExp(`[[［【][\\s\\p{Cf}]*(${["user", "unmarked", "event", "agent", "tool"].map((word) => [...word].join(invisible)).join("|")})[\\s\\p{Cf}]*[\\]］】]`, "giu")
+
+/** Text that goes next to our labels: one written inside it (`[user]`) becomes `(user)`, so only apex can label a line. */
+export function defuseLabels(text: string): string {
+  return text.replace(FORGED_LABEL, (_all, word: string) => `(${word.replace(/\p{Cf}/gu, "").toLowerCase()})`)
+}
+
 /** Une espacios y corta a `max` caracteres con «…». */
 export function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim()
@@ -155,45 +164,72 @@ function groupRepeated(lines: readonly string[]): string[] {
 }
 
 /**
+ * The labelled lines of a user message, split by author (core/person-words.ts): `[user]` only for the person's own words,
+ * `[unmarked]` for what nothing marks, `[event]` for the rest. `userTurn`: no other program is known to have sent it.
+ * `cut` shortens a text (and may redact it first); `room` caps the whole message, labels included.
+ */
+export function authoredLines(
+  message: ActivityMessageLike,
+  text: string,
+  event: boolean,
+  typed: boolean,
+  cut: (text: string, max: number) => string = clip,
+  room: number = Infinity,
+): { readonly lines: string[]; readonly userTurn: boolean } {
+  if (!event) logUnknownKeys(message.metadata)
+  const said = event ? [{ who: "other" as const, text }] : whoSaid(message, text, typed)
+  const lines: string[] = []
+  for (const part of said) {
+    const quoted = "quoted" in part && part.quoted === true
+    const label = part.who === "person" ? "[user] " : part.who === "unmarked" ? "[unmarked] " : quoted ? "[event] quoted: " : "[event] "
+    const max = Math.min(quoted ? QUOTED_CLIP : USER_CLIP, room - label.length)
+    if (max <= 0) break
+    const line = `${label}${defuseLabels(cut(part.text, max))}`
+    lines.push(line)
+    room -= line.length
+  }
+  // A message that is nothing but a quote is still his turn.
+  return { lines, userTurn: !event && said.some((part) => part.who !== "other" || ("quoted" in part && part.quoted === true)) }
+}
+
+/**
  * Filtra los mensajes de una sesión raíz en bloques de actividad, en orden.
  * Se descartan los mensajes sin texto útil (sintéticos, de sistema, razonamiento).
  *
- * `ownWords` (learning): a user message is split by author (core/person-words.ts). Only the person's own words are
- * `[user]`; what another plugin sent, the voice agent said or the person quoted is `[event]`; what nothing marks is `[unmarked]`.
+ * `ownWords` (learning and the advisor): a user message is split by author (`authoredLines`; `typed` says which ones he typed), and no text inside a line can
+ * hold a label of ours (`defuseLabels`).
  */
 export function activityItems(
   messages: readonly ActivityMessageLike[],
   redact?: (text: string) => string,
   isEvent?: EventPredicate,
-  options: { readonly ownWords?: boolean } = {},
+  options: { readonly ownWords?: boolean; readonly typed?: (message: ActivityMessageLike) => boolean } = {},
 ): ActivityItem[] {
   const items: ActivityItem[] = []
   messages.forEach((message, index) => {
     const id = typeof message.id === "string" && message.id.length > 0 ? message.id : `#${index}`
     const raw: string[] = []
+    const safe = options.ownWords ? defuseLabels : (text: string) => text
     let userTurn = false
     if (message.type === "user") {
       const text = userMessageText(message)
       if (typeof text === "string" && text.trim().length > 0) {
         const event = isEvent?.(message, text) === true
-        if (event || !options.ownWords) {
+        if (!options.ownWords) {
           raw.push(`${event ? "[event]" : "[user]"} ${clip(text, USER_CLIP)}`)
           userTurn = !event
         } else {
-          logUnknownKeys(message.metadata)
-          for (const part of whoSaid(message, text)) {
-            // A message that is nothing but a quote is still his turn.
-            if (part.who !== "other" || part.quoted) userTurn = true
-            raw.push(part.who !== "other" ? `${part.who === "person" ? "[user]" : "[unmarked]"} ${clip(part.text, USER_CLIP)}` : part.quoted ? `[event] quoted: ${clip(part.text, QUOTED_CLIP)}` : `[event] ${clip(part.text, USER_CLIP)}`)
-          }
+          const own = authoredLines(message, text, event, options.typed?.(message) === true)
+          userTurn = own.userTurn
+          raw.push(...own.lines)
         }
       }
     } else if (message.type === "assistant" && Array.isArray(message.content)) {
       for (const part of message.content as ActivityPartLike[]) {
         if (part?.type === "text" && typeof part.text === "string" && part.text.trim().length > 0) {
-          raw.push(`[agent] ${clip(part.text, AGENT_CLIP)}`)
+          raw.push(`[agent] ${safe(clip(part.text, AGENT_CLIP))}`)
         } else if (part?.type === "tool" && typeof part.name === "string") {
-          raw.push(toolLine(part as ActivityPartLike & { name: string }))
+          raw.push(`[tool]${safe(toolLine(part as ActivityPartLike & { name: string }).slice("[tool]".length))}`)
         }
       }
     }

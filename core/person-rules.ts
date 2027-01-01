@@ -1,7 +1,7 @@
 /**
  * The permission rules the person wrote in their own OpenCode config, read once at startup.
  *
- * WHY. `swarm.safeDefaults` (core/safe-defaults.ts) adds asks, and an explicit rule of the person must win over them.
+ * WHY. The risk classes (core/risk-classes.ts) add asks, and an explicit rule of the person must win over them.
  * The `permission.evaluate` hook only receives the final effect, not the rule behind it, and OpenCode appends the
  * global rules after the plugin's own agent rules (config/plugin/agent.ts:70-71) so the agents' resolved permissions
  * cannot tell the person's rules from OpenCode's built-in ones. So the config files are read here, the same way
@@ -12,7 +12,7 @@
  * `"rm -rf *": "allow"` would switch the protection off.
  *
  * What it does not see: approvals saved with "Allow always" (OpenCode's database) and the frontmatter of
- * `agents/*.md`. Both stay unknown, and the safe default then applies (it asks again): the safer side.
+ * `agents/*.md`. Both stay unknown, and the risk class then applies (it asks again): the safer side.
  *
  * Pure parsing here; the reader at the bottom does the file I/O, once.
  */
@@ -121,12 +121,12 @@ export function wildcardMatch(value: string, pattern: string): boolean {
 /** A pattern that covers everything: `*`, `**`, `* *`. */
 const isUniversal = (pattern: string): boolean => /^\*+(?: \*)?$/.test(pattern)
 
-/** Actions whose resource is the thing being judged (a command, a path): a rule on every resource is a blanket one. */
-const RESOURCE_ACTIONS = new Set(["shell", "external_directory", "read", "edit"])
+/** Actions whose resource is the thing being judged (a command, a path, an address): a rule on every resource is a blanket one. */
+const RESOURCE_ACTIONS = new Set(["shell", "external_directory", "read", "edit", "webfetch", "opencode_api"])
 
 /**
  * A rule is *specific* when the person aimed it at something: an action pattern that is not `*`, and, for the actions
- * judged by resource (shell, external_directory…), a resource pattern that is not `*` either. `shell: allow` and
+ * judged by resource (shell, webfetch…), a resource pattern that is not `*` either. `shell: allow` and
  * `"*": allow` are blanket stances; `"rm -rf node_modules": allow` and `beeper_*: allow` are explicit decisions.
  */
 export function isSpecific(rule: PersonRule, action: string): boolean {
