@@ -189,11 +189,15 @@ export interface PageContext {
 /** Programs that send what they read to a socket: the request may be in another command of the pipe. */
 const RAW = /^(?:nc|ncat|netcat|nc\.\w+|socat|openssl\s(?:.*\s)?s_client)(?:\s|$)/s
 /** They print the whole environment, with nothing else: `set -e` and `declare -x A=1` print nothing. */
-const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export -p$|^declare -[px]$|^set$/
-/** They read a process's environment file, where a shell started from OpenCode's server inherits its password. */
-const READS_ENVIRON = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|head|tail|grep)\s+(?:\S+\s+)*\/proc\/(?:self|\d+|\$\$)\/environ(?:\s|$)/
+const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export(?: -p)?$|^(?:declare|typeset)(?: -[px]+)?$|^set$/
+/** A process's environment file, where a shell started from OpenCode's server inherits its password: `/proc/self/environ`, `$p/environ`. */
+const ENVIRON = /(?:\/proc\/\S+|\$\{?\w+\}?)\/environ(?![\w/])/
+/** They read or copy the files they name. */
+const READS = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|rev|head|tail|[ef]?grep|rg|sed|[gm]?awk|sort|cut|fold|paste|base(?:32|64)|cp|dd|install|rsync|scp)\s/
 /** … or get it as their input: `tr '\0' '\n' < /proc/self/environ`. */
-const ENVIRON_INPUT = /(?<!<)<\s*["']?\/proc\/(?:self|\d+|\$\$)\/environ(?![\w/])/
+const ENVIRON_INPUT = new RegExp(`(?<!<)<\\s*["']?${ENVIRON.source}`)
+/** Inline code that takes the whole environment: not one variable of it, and not a copy for a child (`env: process.env`, `{ ...process.env }`). */
+const CODE_ENV = /(?<!\.\.\.|\*\*|\benv["']?\s*[:=]\s*(?:dict\()?)(?:\b(?:process|Bun)\.env\b(?!\s*(?:\?\.|\.|\[))|\bos\.environb?\b(?!\s*(?:\[|\.(?:get|setdefault|pop|update)\b)))|%ENV\b|\bENV\.(?:to_h|each\w*|inspect|map|sort\w*)\b|\bgetenv\(\s*\)/
 
 function shellRisk(commands: readonly string[], alone: boolean, passwordInEnv: boolean): string | undefined {
   if (opensServer(commands)) return OPENS
@@ -205,7 +209,7 @@ function shellRisk(commands: readonly string[], alone: boolean, passwordInEnv: b
     for (const form of forms) {
       const label = cli(form)
       if (label) return label
-      if (passwordInEnv && (PRINTS_ENV.test(form) || READS_ENVIRON.test(form))) return OPENS
+      if (passwordInEnv && (PRINTS_ENV.test(form) || (READS.test(form) && ENVIRON.test(form)) || (CODE.test(form) && (CODE_ENV.test(command) || ENVIRON.test(command))))) return OPENS
       if (RAW.test(form) && namesRoute(whole)) return ACTS
       if (PRESSES.test(form.replaceAll(GAP, " ")) || (CODE.test(form) && PRESSES_CODE.test(command))) return KEYS
       if (sends(form, alone && !command.includes("<") && !command.includes("|")) && (namesRoute(form.replaceAll(GAP, " ")) || namesRoute(command))) return ACTS
