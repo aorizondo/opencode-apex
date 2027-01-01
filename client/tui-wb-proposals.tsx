@@ -83,6 +83,7 @@ interface LearnItem {
   body: string
   evidence: string
   flags: string[]
+  why: string
   sightings: { count: number; sessions: number; first: number; last: number }
 }
 
@@ -102,6 +103,7 @@ function toLearnItem(value: unknown): LearnItem | undefined {
     body: typeof v.body === "string" ? v.body : "",
     evidence: typeof v.evidence === "string" ? v.evidence : "",
     flags: Array.isArray(v.flags) ? v.flags.filter((flag): flag is string => typeof flag === "string") : [],
+    why: typeof v.why === "string" ? v.why : "",
     sightings: { count: Math.max(1, num(s.count, 1)), sessions: Math.max(1, num(s.sessions, 1)), first: num(s.first, created), last: num(s.last, created) },
   }
 }
@@ -386,6 +388,9 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
         <text fg={ctx.theme.text.muted}>{seenText(item)}</text>
         <Show when={item.flags.length > 0}>
           <text fg={ctx.theme.text.base}>{t("proposals.learn.flags", { flags: item.flags.join(", ") })}</text>
+        </Show>
+        <Show when={item.why}>
+          <text fg={ctx.theme.text.muted}>{t("proposals.learn.why", { why: item.why })}</text>
         </Show>
         <For each={body.lines}>{(line) => <text fg={ctx.theme.text.base}>{line}</text>}</For>
         <Show when={body.hidden > 0}>

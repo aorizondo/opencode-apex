@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto"
-import { FLAG_DIRECTIVE } from "./learn-scan.js"
+import { agentMadeRule, FLAG_DIRECTIVE, sensitiveTopic } from "./learn-scan.js"
 import type { AutoApplyLevel } from "./config.js"
 
 export const PROPOSAL_TYPES = ["skill", "skill.suggest", "lesson", "preference", "correction"] as const
@@ -20,8 +20,6 @@ export const MAX_PROPOSALS_PER_CALL = 5
 /** Shortest quote (after trimming) that can justify an auto-applied log item. */
 export const QUOTE_MIN = 12
 
-/** `wiki` level: most auto-writes per local day whose evidence is not a quote from the person. */
-export const AUTO_UNQUOTED_PER_DAY = 10
 
 export const TITLE_MAX = 120
 export const BODY_MAX = 1500
@@ -167,31 +165,46 @@ export function contentWords(text: string): Set<string> {
 
 /**
  * Does `evidence` quote the person, and is the quote about this item? The quote must appear verbatim in
- * the delta and lie inside a `[user]` line (not `[event]`, `[agent]` or `[tool]`). That line must also
- * share at least 3 content words with the title and body, or the quote must be at least a third of the
+ * the delta and lie inside a `[user]` line (not `[unmarked]`, `[event]`, `[agent]` or `[tool]`). The quote itself (not the rest of its
+ * line) must also share at least 3 content words with the title and body, or be at least a third of the
  * body's length. Otherwise an unrelated quote could vouch for text that came from elsewhere.
  */
 export function quotedFromUser(delta: string, evidence: string, title: string, body: string): boolean {
   const quote = quoteText(evidence)
   if (quote.length < QUOTE_MIN) return false
-  if (!flat(delta).includes(quote)) return false
-  const line = delta.split("\n").find((entry) => entry.startsWith("[user] ") && flat(entry).includes(quote))
-  if (line === undefined) return false
+  if (!delta.split("\n").some((entry) => entry.startsWith("[user] ") && flat(entry.slice("[user] ".length)).includes(quote))) return false
   const bodyLength = flat(body).length
   if (bodyLength > 0 && quote.length * 3 >= bodyLength) return true
   const topic = contentWords(`${title} ${body}`)
   let shared = 0
-  for (const word of contentWords(line)) if (topic.has(word)) shared++
+  for (const word of contentWords(quote)) if (topic.has(word)) shared++
   return shared >= 3
+}
+
+/** A word without accents, and only its first 6 letters, so that another ending ("reiniciar", "reinicia") is the same word. */
+const stem = (word: string): string => word.normalize("NFD").replace(/\p{M}/gu, "").slice(0, 6)
+
+/**
+ * Do the person's `[user]` lines hold at least half of the content words of the body, and of title and body together? A quote only
+ * vouches for what it says: without this, text from an `[agent]` or `[unmarked]` line could be saved behind a true quote.
+ */
+export function saidByUser(delta: string, title: string, body: string): boolean {
+  const said = new Set([...contentWords(delta.split("\n").filter((entry) => entry.startsWith("[user] ")).join("\n"))].map(stem))
+  const mostly = (text: string): boolean => {
+    const words = [...new Set([...contentWords(text)].map(stem))]
+    return words.filter((word) => !said.has(word)).length * 2 <= words.length
+  }
+  return mostly(body) && mostly(`${title} ${body}`)
 }
 
 /** Who vouches for a written item: the person's quote, agent or tool output, or a person's approval. */
 export type WriteSource = "user" | "agent" | "tool" | "approved"
 /** Kind of line of the delta that carries a piece of evidence. */
-export type EvidenceSource = "user" | "agent" | "tool" | "event"
+export type EvidenceSource = "user" | "unmarked" | "agent" | "tool" | "event"
 
 const EVIDENCE_PREFIXES: readonly (readonly [EvidenceSource, string])[] = [
   ["user", "[user] "],
+  ["unmarked", "[unmarked] "],
   ["agent", "[agent] "],
   ["tool", "[tool] "],
   ["event", "[event] "],
@@ -199,7 +212,7 @@ const EVIDENCE_PREFIXES: readonly (readonly [EvidenceSource, string])[] = [
 
 /**
  * Where does the evidence appear verbatim in the delta? The first kind that has a line containing it
- * (order: user, agent, tool, event). `undefined` when it is shorter than QUOTE_MIN or is not in the delta.
+ * (order: user, unmarked, agent, tool, event). `undefined` when it is shorter than QUOTE_MIN or is not in the delta.
  * It checks the line only, not relevance: for `user`, quotedFromUser is the stricter check.
  */
 export function evidenceSource(delta: string, evidence: string): EvidenceSource | undefined {
@@ -224,21 +237,27 @@ export interface AutoVerdictInput {
   readonly hasEntity: boolean
   readonly redactActive: boolean
   readonly wikiApply: boolean
-  /** Auto-writes today (local day) whose source was agent or tool. */
-  readonly unquotedToday: number
+  /** The pass read a document or an import (`reviewText`), not the live conversation. */
+  readonly document?: boolean
 }
 
-export type AutoVerdict = { readonly write: true; readonly source: WriteSource } | { readonly write: false; readonly reason: string }
+/** `judge`: the write also needs the judge's yes (core/learn-judge.ts). */
+export type AutoVerdict = { readonly write: true; readonly source: WriteSource; readonly judge: boolean } | { readonly write: false; readonly reason: string }
 
 /**
- * May this item be written without approval, and on whose word? Common gates: a redaction engine is
- * active, `learn.wiki.apply` is on, no scanner flag (at `quoted`, FLAG_DIRECTIVE does not count: it is a
- * 2.2 flag and `quoted` keeps its 2.1 gate). Skills are never written: only skill.suggest, at `wiki`.
+ * May this item be written without approval, and on whose word? The tiers are decided here, in code, from the delta and
+ * the text; the librarian's own label only ever narrows them. Common gates: a redaction engine is active,
+ * `learn.wiki.apply` is on, no scanner flag (FLAG_DIRECTIVE does not count against the person's own quote: it is a 2.2 flag
+ * and the 2.1 gate is kept).
+ * At every level the person decides on permissions, credentials, publishing, deletion and autonomy (even in his own words), on
+ * whatever only the agent vouches for, and on words that nothing marks as his (`[unmarked]`).
+ * The same for a true quote with a title and body that mostly say something else (`saidByUser`).
  *   - off: nothing.
  *   - quoted: lesson or correction without an entity, quoted from the person (source user).
- *   - wiki: everything quoted writes (even with FLAG_DIRECTIVE), plus lesson, correction or skill.suggest (entity or not) vouched by the person's quote (user) or by an
- *     [agent] or [tool] line (source agent|tool, at most AUTO_UNQUOTED_PER_DAY a day); preference only with
- *     the person's quote. An [event] line or no line at all: staged.
+ *   - wiki (unattended), to the log only, and every write also needs the judge's yes (core/learn-judge.ts): what rests on
+ *     the person's own words, a lesson, a correction or a preference.
+ *     Also left to the person: skills and skill.suggest, every entity page (the User profile included), documents, and what
+ *     only a [tool] or [event] line shows.
  */
 export function autoVerdict(input: AutoVerdictInput): AutoVerdict {
   const no = (reason: string): AutoVerdict => ({ write: false, reason })
@@ -246,24 +265,33 @@ export function autoVerdict(input: AutoVerdictInput): AutoVerdict {
   if (!input.redactActive) return no("no redaction engine")
   if (!input.wikiApply) return no("wiki.apply off")
   const quoted = quotedFromUser(input.delta, input.evidence, input.title, input.body)
-  // What `quoted` writes (2.1 gate: FLAG_DIRECTIVE does not count). `wiki` covers all of it.
-  const quotedGate = input.flags.filter((flag) => flag !== FLAG_DIRECTIVE).length === 0 && (input.type === "lesson" || input.type === "correction") && !input.hasEntity && quoted
-  if (quotedGate) return { write: true, source: "user" }
-  if (input.level === "quoted") {
-    if (input.flags.some((flag) => flag !== FLAG_DIRECTIVE)) return no("scanner flag")
-    if (input.type !== "lesson" && input.type !== "correction") return no("type not auto-written at quoted")
-    if (input.hasEntity) return no("entity target")
-    return no("no quote from the person")
-  }
-  // wiki: any scanner flag stages, except what quoted already wrote above
-  if (input.flags.length > 0) return no("scanner flag")
-  if (input.type === "preference") return quoted ? { write: true, source: "user" } : no("preference needs the person's quote")
-  if (input.type !== "lesson" && input.type !== "correction" && input.type !== "skill.suggest") return no("type not auto-written")
-  if (quoted) return { write: true, source: "user" }
+  const lesson = input.type === "lesson" || input.type === "correction"
+  const flagged = input.flags.some((flag) => flag !== FLAG_DIRECTIVE)
+  const topic = sensitiveTopic(`${input.title}\n${input.body}\n${input.evidence}`)
   const kind = evidenceSource(input.delta, input.evidence)
-  if (kind !== "agent" && kind !== "tool") return no(kind === undefined ? "evidence not in the delta" : `evidence only on a ${kind} line`)
-  if (input.unquotedToday >= AUTO_UNQUOTED_PER_DAY) return no("daily cap of unquoted auto-writes reached")
-  return { write: true, source: kind }
+  const own = saidByUser(input.delta, input.title, input.body)
+  const added = "most of the title and body is not in the person's own words"
+  const unmarked = "the words may be the person's, but nothing marks them as his"
+  if (input.level === "quoted") {
+    if (flagged) return no("scanner flag")
+    if (!lesson) return no("type not auto-written at quoted")
+    if (input.hasEntity) return no("entity target")
+    if (topic) return no(`sensitive topic: ${topic}`)
+    if (quoted && !own) return no(added)
+    return quoted ? { write: true, source: "user", judge: false } : no(kind === "unmarked" ? unmarked : "no quote from the person")
+  }
+  if (input.document) return no("from a document, not from the conversation")
+  if (!lesson && input.type !== "preference") return no("skills wait for the person")
+  if (input.hasEntity) return no("entity page (the log only is written alone)")
+  if (topic) return no(`sensitive topic: ${topic}`)
+  if (flagged || (input.flags.length > 0 && !(lesson && quoted))) return no("scanner flag")
+  if (quoted) return own ? { write: true, source: "user", judge: true } : no(added)
+  if (kind === "unmarked") return no(unmarked)
+  if (!lesson) return no("preference needs the person's quote")
+  if (kind !== "agent") return no(kind === undefined ? "evidence not in the delta" : kind === "user" ? "the person's quote is not about this item" : `evidence only on ${kind === "event" ? "an event" : "a tool"} line`)
+  if (agentMadeRule(input.title, input.body)) return no("a rule or a claim about a person that only the agent states")
+  // Of the 7 such writes the replay of 463 real proposals made, the person had rejected 6.
+  return no("only the agent vouches for it")
 }
 
 // ---------------------------------------------------------------------------

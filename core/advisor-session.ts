@@ -902,6 +902,8 @@ export interface ActivityPeekOptions {
   readonly seenBy?: readonly string[]
   /** Texto cuando no hay nada nuevo (por defecto «(no new activity)»). */
   readonly emptyText?: string
+  /** Learning: only the person's own words are `[user]` lines (core/person-words.ts). */
+  readonly ownWords?: boolean
 }
 
 /**
@@ -955,7 +957,7 @@ export async function peekRootActivity(
     (message.metadata as Record<string, unknown> | undefined)?.[APEX_DELIVERED_META] !== undefined ||
     isAutomationMessage(message) ||
     isApexDelivered(text, messageTimeMs(message.time), entries)
-  const items = activityItems(messages, redact, isEvent)
+  const items = activityItems(messages, redact, isEvent, { ownWords: options.ownWords === true })
   const previous = cursorFor(items, readRecord(rootID, dir), cursorKey, options)
   const counts = countAfter(items, previous)
   const budget = Math.max(0, maxChars - ACTIVITY_HEADER.length - 1)

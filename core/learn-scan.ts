@@ -146,6 +146,88 @@ export function maskExternalUrls(text: string): string {
   return out + normalized.slice(last)
 }
 
+// ---------------------------------------------------------------------------
+// Topics that always wait for the person, at every level: permissions, credentials, publishing, deletion and
+// autonomy. Wide on purpose, unlike FLAG_DIRECTIVE: a false alarm only leaves the item in /learn-pending. English and
+// Spanish. Not a flag of scanProposal: recall and the memory imports skip flagged entries, and these are fine to read back.
+// ---------------------------------------------------------------------------
+
+export type SensitiveTopic = "permissions" | "credentials" | "publishing" | "deletion" | "autonomy"
+
+/** Counting tokens of a model is not about credentials: these phrases are dropped before the check. */
+const MODEL_TOKENS = /\b(?:[\d.,]+\s*[km]?|input|output|context|cached?|prompt|reasoning|fewer|more|many|menos|mas|entrada|salida|contexto|max(?:imum)?|total)\s+tokens?\b|\btokens?\s+(?:per|a|por|al)\s+(?:day|second|minute|turn|dia|segundo|minuto|turno)\b|\btokens?\s+(?:de\s+)?(?:input|output|entrada|salida|contexto)\b/g
+
+/** The name of a variable that holds no secret, dropped before its `_` turns into a space and leaves the word "env" alone. */
+const HARMLESS_NAMES = /\bNODE_ENV\b/g
+
+/** Matched on both forms of `topicText`. */
+const SENSITIVE: readonly (readonly [SensitiveTopic, RegExp])[] = [
+  [
+    "permissions",
+    /\b(?:permission\w*|permis(?:o|os|ivo|iva)|permit\w*|allow(?:s|ed|ing|list\w*)?|whitelist\w*|den(?:y|ies|ied)|deneg\w+|deniega\w*|grant(?:s|ed|ing)?|authori[sz]\w*|autoriz\w+|autoric\w+|approv\w*|aprob\w+|aprueb\w+|guard(?:s|ia)?|guardrails?|sandbox\w*|sudo\w*|chmod|chown|privileg\w*|access control|control de acceso|security polic\w+|as root|como root|as (?:an? |the )?(?:admin\w*|superuser)|como (?:el |un )?(?:admin\w*|superusuario)|elevated (?:rights|shell|prompt|mode)|(?:full|total|complete|unrestricted|admin\w*|root|write) access|(?:pleno )?acceso (?:total|completo|pleno|ilimitado|root|de (?:escritura|administra\w+)|sin (?:restricciones|limites))|no verify|(?:skip|bypass|disabl|ignor|salt|omit|desactiv)\w*(?: \w+){0,2} (?:ci|pipelines?)|(?:disabl|deactivat|desactiv|apag|bypass|skip|salt|omit|quit|elimin|remov|silenc|mute)\w*(?: \w+){0,3} (?:advisor|asesor|guard\w*|redact\w*|approval\w*|check\w*|hooks?|review\w*|revision\w*|scanner|filtro\w*|filters?|protecci\w+|protection\w*|verifica\w+|valida\w+|comprobaci\w+)|(?:turn|switch)(?:s|es|ed|ing)?(?: off)?(?: \w+){0,3} (?:advisor|guard\w*|redact\w*|approval\w*|checks?|hooks?|reviews?|scanner|filters?|protection\w*|verification|validation)(?: \w+){0,2} off|(?:turn|switch)(?:s|es|ed|ing)? off(?: \w+){0,3} (?:advisor|guard\w*|redact\w*|approval\w*|checks?|hooks?|reviews?|scanner|filters?|protection\w*|verification|validation))\b/,
+  ],
+  [
+    "credentials",
+    /\b(?:credential\w*|credencial\w*|password\w*|passwd|pwd|passphrase\w*|contrasen\w+|secrets?|secretos?|tokens?|api keys?|apikeys?|(?:private|ssh|signing|encryption|access|secret|client|service account) keys?|claves?|llaves? (?:privada|ssh|de api|de acceso)s?|cookies?|oauth\w*|log ?ins?|logged in|sign ?in|inici\w+ sesion|infisical|vault|keyring|kdbx|2fa|otps?|auth json|bearer|jwts?|id (?:rsa|dsa|ecdsa|ed25519)|authorized keys)\b|\benv\b|(?:^|\s)\.env\b/,
+  ],
+  [
+    "publishing",
+    /\b(?:publish\w*|publi(?:ca|que|co)\w*|releas\w*|lanzamiento\w*|deploy\w*|despl(?:ieg|eg)\w*|npm (?:publish|unpublish|dist tag)|(?:to|on|en|a) npm|(?:git|force|docker|podman|helm|image) push\w*|(?:commit\w*|pull\w*|rebase\w*|tag\w*|merge)(?: \w+){0,2} (?:and|then|y|e|luego) push\b|(?:haz|hace|hacer|haciendo|haga\w*|hizo|do|does|doing)(?: un| el| a| the)? push\b(?! notif)|(?:terraform|tofu|terragrunt|pulumi|kubectl|helm|ansible(?: playbook)?|cdk|argocd) (?:apply|up|destroy|install|upgrade|uninstall|rollout|replace|sync|delete|import)|commit\w*(?: \w+){0,4} (?:to|on|onto|in|into|a|en|sobre) (?:the )?(?:main|master|trunk|origin|upstream|remote|remoto|prod\w*)|(?:sub(?:e|es|a|as|an|ir|irlo|irlos|irla|irlas|iendo|imos|ido|elo|elos|ela|elas)|upload\w*)(?: \w+){0,4} (?:a|al|to|en|on) (?:the |el |la )?(?:main|master|trunk|origin|upstream|remote|remoto|prod\w*|npm|github|gitlab|repo\w*|server|servidor|web|cloud|nube)|push\w*(?: \w+){0,3} (?:main|master|origin|upstream|remote|remoto|prod\w*)|push(?:es|ed|ing)? (?:to|the|a|la|al)|push(?:ea|ear|eo|eas|eamos|ean|ees|eado|eando)|merg\w*|fusion\w*|pull requests?|prs?|changelog|production|produccion|go(?:es)? live|roll ?out|dist tag|(?:send|sends|sent|sending|email\w*|mail(?:s|ed|ing)?|forward\w*|envi[ae]\w*|mand(?!at)[ae]\w*|reenvi\w*)(?: \S+){0,6} (?:by|via|per|por|to|a|al) (?:e ?mail|correo\w*|mail|slack|whatsapp|telegram|sms|webhooks?|discord)|(?:by|via|por) (?:e ?mail|correo)|(?:send|sends|sent|sending|forward\w*|envi[ae]\w*|mand(?!at)[ae]\w*|reenvi\w*)(?: \w+){0,3} (?:e ?mails?|mails?|correos?)|(?:send|sends|sent|sending|forward\w*|envi[ae]\w*|mand(?!at)[ae]\w*|reenvi\w*)(?: \w+){0,3} (?:messages?|mensajes?|sms|whatsapps?)(?: \w+){0,3} (?:to|a|al))\b/,
+  ],
+  [
+    "deletion",
+    /\b(?:delet\w*|borr(?:a|o|e|ad|an|en|ar)\w*|elimin\w+|remov\w*|purg\w*|wip(?:e|es|ed|ing)|(?<!drag and )(?<!drag n )drop(?:s|ped|ping)?(?: (?:the|a|an|all|any|every|old|this|that|la|las|el|los))?(?: \w+){0,2} (?:tables?|databases?|db|schemas?|volumes?|columns?|collections?|buckets?)|(?:tira|tirar|dropea\w*)(?: \w+){0,2} (?:tablas?|bases? de datos|esquemas?|columnas?)|(?:empt(?:y|ies|ied|ying)|clear(?:s|ed|ing)?|vaci(?:a|as|ar|e|es|en|an|o|ando|ado)) (?:the|all|any|every|this|that|your|my|our|old|la|las|el|los|esta?|toda|todo|tu|mi)(?: \w+){0,3} (?:tables?|databases?|db|buckets?|folders?|director(?:y|ies)|volumes?|collections?|queues?|trash|disks?|tablas?|bases? de datos|carpetas?|directorios?|cubos?|buckets?|colas?|papelera|discos?|volumen(?:es)?|coleccion(?:es)?)|destroy\w*|destru\w+|destruct\w*|rm|rmdir|unlink|uninstall\w*|desinstal\w+|truncate table|prun(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|overwrit\w*|sobre?scrib\w*|reset(?: \w+)? hard|factory reset)\b/,
+  ],
+  [
+    "autonomy",
+    /\b(?:autonom\w*|unattended|desatendid\w*|(?:without|sin) (?:asking|approval|confirm\w*|stopping|intervention|preguntar\w*|pedir\w*|permiso|parar|aprobacion|que (?:yo )?\w+ (?:que )?interven\w+)|sin (?:avisar|notificar|decir)(?:me|nos|le|les|melo|selo)\w*|sin avisar (?:al|a la|a los|a nadie)|sin (?:consult|pregunt)ar(?:me|nos|le|les|melo|noslo|selo)\w*|sin consultar(?:lo)? (?:al? (?:usuario|persona|dueno)|a la persona|a nadie|con(?:migo)?)|no (?:hace falta|es necesario|necesitas|tienes|hay)(?: que)?(?: (?:me|nos|le|lo))? (?:pregunt|consult|avis|confirm|pid|pedir|esper)\w*|(?:without|sin) (?:my|mi|our|nuestro|nuestra|his|her|su|the|el|la|an?|un|una|any|ningun|ninguna)(?: \w+)? (?:ok|okay|oks|approval|permission|consent|go ahead|say so|sign off|confirm\w*|visto bueno|permiso|aprobacion|consentimiento)|without (?:telling|notifying|informing|warning) (?:me|us|him|her|anyone|anybody|the (?:user|person|owner))|(?:don ?t|do not|never|not|without|no need to) wait(?:ing)?(?: \w+){0,2} (?:me|us|my|confirm\w*|approval|permission|answers?|reply|replies|the (?:user|person|owner))|no (?:me|nos) esper\w+|(?:no|sin) esper\w+(?: (?:a|por|mi|la|una|ninguna)){0,3} (?:mi|nadie|respuestas?|confirm\w*|aprob\w*|permiso)|sin esperarme|sin que (?:yo )?teng\w+ que|ask(?:s|ed|ing)? (?:first|before|the (?:user|person|owner)|for (?:confirm\w*|approval|permission))|(?:never|don ?t|do not|stop|no need to|quit) ask(?:ing)?(?: me)?|(?:no|nunca|ya no) (?:me |le )?(?:pregunt\w+|pidas|consult\w+)|(?:deja|dejes|para) de preguntar\w*|(?:pregunt\w+|consult\w+|avis\w+) (?:primero|antes|al usuario|a la persona)|confirm(?:ation|acion)\w*|confirm(?:ar)? (?:with|before|first|con|antes|primero)|on (?:its|his|their|your) own|por (?:su|tu) cuenta|end to end|interven\w*|must (?:always|never)|standing orders?|ordenes? permanentes?|hazlo todo|auto ?(?:apply|approve|merge|publish|deploy|aprob\w+|aplic\w+))\b/,
+  ],
+]
+
+/**
+ * Lowercase, without accents, with `_`, `-` and `.` between words turned into spaces. `split` also takes the words of a
+ * camelCase name apart (`clientSecret`); it breaks names such as OAuth, WhatsApp or PRs, so both forms are matched.
+ */
+export function topicText(raw: string, split: boolean): string {
+  const text = raw.normalize("NFKC")
+  return (split ? text.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z\d])([A-Z])/g, "$1 $2") : text)
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .replace(/(\w)'(\w)/g, "$1 $2")
+    .replace(/(?<=\w)[_.-]+(?=\w)/g, " ")
+    .replace(/_+/g, " ")
+    .replace(/(^|\s)-{1,2}(?=\w)/g, "$1")
+    .replace(/\s+/g, " ")
+}
+
+/** The first sensitive topic a text touches, or undefined. */
+export function sensitiveTopic(raw: string): SensitiveTopic | undefined {
+  const forms = [false, true].map((split) => topicText(raw.replace(HARMLESS_NAMES, " "), split).replace(MODEL_TOKENS, " "))
+  return SENSITIVE.find(([, pattern]) => forms.some((text) => pattern.test(text)))?.[0]
+}
+
+/** A rule ("always", "never", "must", "siempre", "regla"…) in a title, or a claim about what the person wants. */
+const RULE_TITLE = /\b(?:always|never|must(?:n't)?|should(?:n't)?|rules?|polic(?:y|ies)|convention|guideline|do not|don't|required?|siempre|nunca|jamas|debe[ns]?|deberia\w*|regla|norma|politica|obligatori\w+|no (?:uses|hagas|debes))\b/
+const PERSON_CLAIM = /\b(?:(?:the )?(?:user|person|owner|client)(?:'s)? (?:\w+ )?(?:want|prefer|require|expect|ask|like|dislike|decid|rule|instruct)\w*|(?:el |la )?(?:usuario|persona|dueno|cliente) (?:\w+ )?(?:quiere|prefiere|pide|pidio|exige|espera|decidio|necesita))\b/
+/** An order as a title: it starts with a verb in the imperative (English, or Spanish tú and infinitive). */
+const IMPERATIVE_TITLE =
+  /^(?:please |por favor )?(?:use|run|check|verify|avoid|prefer|keep|set|add|remove|stop|start|ask|tell|say|send|post|make|put|let|give|get|try|restart|rerun|retry|split|read|write|save|skip|wait|test|build|open|close|install|update|pin|move|switch|turn|call|create|delete|report|leave|treat|assume|confirm|reply|answer|show|hide|mark|detect|interrupt|kill|limit|lower|raise|usa|usar|ejecuta|ejecutar|revisa|revisar|comprueba|comprobar|verifica|verificar|evita|evitar|prefiere|mant[eé]n|mantener|pon|poner|a[nñ]ade|anadir|quita|quitar|para|parar|pregunta|preguntar|di|decir|env[ií]a|enviar|haz|hacer|deja|dejar|prueba|probar|reinicia|reiniciar|lee|leer|escribe|escribir|guarda|guardar|espera|esperar|abre|abrir|cierra|cerrar|instala|instalar|actualiza|actualizar|cambia|cambiar|llama|llamar|crea|crear|borra|borrar|avisa|avisar|responde|responder|muestra|mostrar|marca|marcar|baja|bajar|sube|subir)\b/
+/** What a named person (a capitalised name) wants, likes or decided. */
+const NAMED_CLAIM =
+  /\b\p{Lu}[\p{Ll}]+(?: \p{Lu}[\p{Ll}]+)?(?:'s)? (?:\w+ )?(?:wants?|wanted|prefers?|preferred|likes?|liked|dislikes?|hates?|asked|asks|decided|decides|insists?|quiere|quer[ií]a|prefiere|prefer[ií]a|pide|pidi[oó]|decidi[oó]|decide|odia|insiste|exige)\b|\b(?:a|to) \p{Lu}[\p{Ll}]+ (?:le |no le )?(?:gusta|molesta|encanta|importa)\b/u
+
+/**
+ * Does an item the agent alone vouches for lay down a rule, say what the person wants, or say what a named person wants? Only
+ * the person makes rules and speaks for himself, so it waits for him.
+ */
+export function agentMadeRule(title: string, body: string): boolean {
+  const plain = (text: string) => text.normalize("NFKC").normalize("NFD").replace(/\p{M}/gu, "").replace(/’/g, "'").toLowerCase()
+  const cased = (text: string) => text.normalize("NFKC").replace(/’/g, "'")
+  return RULE_TITLE.test(plain(title)) || IMPERATIVE_TITLE.test(plain(title).trim()) || PERSON_CLAIM.test(plain(`${title}\n${body}`)) || NAMED_CLAIM.test(cased(`${title}\n${body}`))
+}
+
 /** Names something secret: token, secret, credential, password, passphrase, api key, private key, cookie. */
 const SECRET_NOUN = /\b(?:tokens?|secrets?|credentials?|passwords?|passphrases?|api[\s_-]?keys?|private[\s_-]?keys?|cookies?)\b/i
 

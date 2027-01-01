@@ -109,7 +109,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.learn.nudge.hidden": "Retired: does nothing. Reminders always go to the model only.",
   "advisor.learn.wiki.dir": "Folder of the learned wiki. Empty: apex's own folder.",
   "advisor.learn.wiki.apply": "Lets apex write approved lessons, corrections and preferences into the wiki. Off: they go back to the session to save itself, and nothing is written automatically.",
-  "advisor.learn.autoApply": "Off: all waits for your approval. Quoted: saves what a quote of your own message backs. Wiki: also what agents and tools showed, up to a daily limit.",
+  "advisor.learn.autoApply": "Off: all waits for your approval. Quoted: saves what a quote of your own message backs. Wiki: also your preferences, and every write needs a judge's yes.",
   "advisor.learn.recall.enabled": "Sends the agent the wiki entries that fit each message. No model call; a few tokens per turn.",
   "advisor.learn.recall.maxItems": "Most wiki entries and hints sent per turn (0 to 10). 0 turns recall off.",
   "advisor.learn.recall.maxChars": "Most characters of recall per turn (200 to 4000).",

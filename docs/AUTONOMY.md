@@ -33,11 +33,11 @@ What each level means for each function (`core/autonomy-table.ts` holds the tabl
 | --- | --- | --- | --- |
 | `workbench.autonomy` ([proposals](WORKBENCH.md#proposals)) | `manual` | `supervised` | `unattended` |
 | `maintenance.stuck.mode` ([stuck sessions](WORKBENCH.md#stuck-sessions)) | `shadow` | `supervised` | `unattended` |
-| `advisor.learn.autoApply` ([learning](ADVISOR.md#learning)) | `off` | `off` | `wiki` |
+| `advisor.learn.autoApply` ([learning](ADVISOR.md#learning)) | `off` | `off` | `quoted` |
 | `hostFlags.mode` ([OpenCode flags](HOST-FLAGS.md)) | not changed | not changed | not changed (`manage` needs its own key) |
 
 - **A function's own key always wins**, even one written in the global file against an `autonomy` in the personal one. To let the general level decide, remove the function's key.
-- `advisor.learn.autoApply` without `autonomy` is `quoted`, which is between two levels: `supervised` makes it stricter than the default, `unattended` looser (it also writes what agents and tools showed, at most 10 a day; `/learn-rollback` undoes it).
+- `advisor.learn.autoApply` without `autonomy` is `quoted`. `supervised` makes it stricter (`off`); `unattended` leaves it at `quoted`. `wiki`, which writes with a judge and nobody looking, is reached only by writing the key itself ([learning](ADVISOR.md#learning)).
 
 ## Limits
 

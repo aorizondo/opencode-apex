@@ -21,6 +21,8 @@ export interface LearnItem {
   readonly body: string
   readonly evidence: string
   readonly flags: readonly string[]
+  /** Unattended learning: why it was not written alone (the judge's reason, or the rule that kept it). */
+  readonly why?: string
   readonly action: "create" | "update" | "discard" | null
   readonly target?: string
   readonly sightings: { readonly count: number; readonly sessions: number; readonly first: number; readonly last: number }
@@ -49,6 +51,7 @@ export function toLearnItem(value: unknown): LearnItem | undefined {
     body: typeof v.body === "string" ? v.body : "",
     evidence: typeof v.evidence === "string" ? v.evidence : "",
     flags: Array.isArray(v.flags) ? v.flags.filter((flag): flag is string => typeof flag === "string") : [],
+    ...(typeof v.why === "string" && v.why ? { why: v.why } : {}),
     action: v.action === "create" || v.action === "update" || v.action === "discard" ? v.action : null,
     ...(typeof v.target === "string" && v.target ? { target: v.target } : {}),
     sightings: { count: Math.max(1, num(s.count, 1)), sessions: Math.max(1, num(s.sessions, 1)), first: num(s.first, created), last: num(s.last, created) },
@@ -98,6 +101,7 @@ export function describeLearn(locale: string | undefined | null, item: LearnItem
     seen,
     action: item.action && item.action !== "discard" ? say(locale, `learn.action.${item.action}`, { target: item.target ?? "" }).trim() : undefined,
     flags: item.flags.length > 0 ? say(locale, "learn.flags", { flags: item.flags.join(", ") }) : undefined,
+    why: item.why ? say(locale, "learn.why", { why: item.why }) : undefined,
     body: expanded ? textLines(item.body, 40) : undefined,
     evidence: expanded && item.evidence ? say(locale, "learn.evidence", { evidence: item.evidence }) : undefined,
   }

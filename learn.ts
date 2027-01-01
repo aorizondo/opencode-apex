@@ -12,9 +12,10 @@
  *   - Auto-apply (`learn.autoApply`, core/learn-proposals.ts `autoVerdict`), with `learn.wiki.apply` on and a
  *     redaction engine active: `off` writes nothing; `quoted` (default) writes a lesson or correction without
  *     an entity whose evidence quotes a `[user]` line of its pass and whose title is not in this month's log;
- *     `wiki` also writes entities and skill.suggest, vouched by a `[user]`, `[agent]` or `[tool]` line, with no
- *     scanner flag (FLAG_DIRECTIVE included) and at most AUTO_UNQUOTED_PER_DAY unquoted writes a day. Skills
- *     are never auto-written. Every write records its source. Everything else goes to `/learn-pending`.
+ *     `wiki` (unattended) writes the same in the person's own words plus his preferences, each only if the judge agrees
+ *     (core/learn-judge.ts), at most JUDGE_CALLS_PER_DAY judge calls a day. What only an agent vouches for waits at every level.
+ *     Everything written alone goes to the log only: entity pages, the User profile, skills and sensitive topics always wait. Every
+ *     write records its source. Everything else goes to `/learn-pending`. The decision is core/learn-auto.ts.
  *   - Approval: `/learn-pending` opens an OpenCode form with what is queued. Only what the person
  *     ticks is saved. Skills are written to apex's store (with a previous copy). With
  *     `learn.wiki.apply`, lesson/correction/preference are written to the wiki (core/wiki.ts:
@@ -46,8 +47,13 @@ import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { closeRequest, REQUEST_CLOSE } from "./core/closing.js"
 import { droppedSourceTags, logHasTitle } from "./core/wiki.js"
-import { autoVerdict, foldTarget, lastSeenAt, MAX_ITEMS_PER_CALL, monthDay, PENDING_EXPIRY_DAYS, rankPending, seenBeforeLines, sightingsOf, skillGate, titleWords, type WriteSource } from "./core/learn-proposals.js"
+import { foldTarget, lastSeenAt, MAX_ITEMS_PER_CALL, monthDay, PENDING_EXPIRY_DAYS, rankPending, seenBeforeLines, sightingsOf, skillGate, titleWords, type WriteSource } from "./core/learn-proposals.js"
 import type { AutoApplyLevel } from "./core/config.js"
+import { newestLines } from "./core/activity.js"
+import { decideAuto, JUDGE_CALLS_PER_DAY, type AutoDecision } from "./core/learn-auto.js"
+import { generateJudge, type JudgeDecision, type JudgeModel } from "./core/learn-judge.js"
+import { readOrders } from "./core/memory-orders.js"
+import { searchRecall } from "./core/wiki-recall.js"
 import { announceLearnPending, type LearnPendingCounts } from "./core/learn-bridge.js"
 import { randomUUID } from "node:crypto"
 import { Effect, Stream } from "effect"
@@ -90,6 +96,7 @@ import {
   writeConsolidatedAt,
   writeLearnedSkill,
   writeSuggestion,
+  takeJudgeCall,
   type StoredProposal,
 } from "./core/learn-store.js"
 import {
@@ -127,6 +134,8 @@ import { liveDir, liveSkills, liveStore, readPointer } from "./core/memory-home.
 import { createHostFlag } from "./core/host-flag.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { scanProposal } from "./core/learn-scan.js"
+import { hostHas } from "./core/compat.js"
+import { parseModel } from "./core/model-tiers.js"
 import {
   defaultProjectsDir,
   defaultWikiDir,
@@ -242,6 +251,10 @@ export interface LearnRequest {
   readonly projectId?: string
   /** 2.5.4: skill proposals this pass already added (MAX_SKILLS_PER_PASS), retry included. */
   skills?: number
+  /** The pass read a document or an import (`reviewText`): nothing in it is written alone at `wiki`. */
+  readonly document?: boolean
+  /** A call with this request is being decided (the judge takes seconds): a second one must not decide the same items. */
+  running?: boolean
 }
 
 /** 2.5.4: a skill the host loaded that apex did not learn (a curated one), as the Skills block lists it. */
@@ -285,6 +298,8 @@ export interface LearnDeps {
   readonly redact: (text: string) => string
   /** A redaction engine is active. Without one, nothing is auto-applied. */
   readonly redactActive: boolean
+  /** One generation on the fast tier, for the judge (core/learn-judge.ts). Absent: what needs the judge waits for the person. */
+  readonly judge?: JudgeModel
   /** Formularios en la ficha de la raíz (la parcela `ui`). */
   readonly parcel: {
     readonly read: (rootID: string) => UiParcel | undefined
@@ -436,7 +451,7 @@ export function renderLearnPass(
       // 2.5.4: related skills (learned ones with uses and path, curated ones marked), so an update starts from the real text.
       ...skills,
       "",
-      "Transcript delta (DATA). [user] = the person's own words; [event] = text apex delivered; [agent] and [tool] = the work agent's output.",
+      "Transcript delta (DATA). [user] = the person's own words; [unmarked] = a user message that nothing proves is theirs (often it is); [event] = text apex or another program sent, or somebody else's words the person quoted; [agent] and [tool] = the work agent's output.",
       delta,
     ].join("\n"),
     REQUEST_CLOSE,
@@ -510,6 +525,8 @@ export function renderProposalText(item: StoredProposal): string {
     say("show.status", { status: say(`status.${item.status}`), decision: staged, confidence: item.confidence }),
     item.project ? say("show.project", { project: item.project }) : "",
     item.flags.length > 0 ? say("show.flags", { flags: item.flags.map((flag) => phrase(FLAGS_ES, flag)).join("; ") }) : "",
+    item.waits ? say("show.waits", { reason: item.waits }) : "",
+    item.judge ? judgeLine(item.judge) : "",
     seenText(item),
     item.matched && item.matched.length > 0 ? say("show.matched", { ids: item.matched.join(", ") }) : "",
     say("show.evidence", { evidence: item.evidence }),
@@ -538,8 +555,12 @@ function offerOf(item: StoredProposal): LearnOffer {
     flags: item.flags,
     ...(item.staged?.action ? { action: item.staged.action } : {}),
     ...(item.staged?.target ? { target: item.staged.target } : {}),
+    ...(item.judge ? { why: judgeLine(item.judge) } : item.waits ? { why: say("show.waits", { reason: item.waits }) } : {}),
   }
 }
+
+/** The judge's decision in one line, for the approval form. */
+const judgeLine = (judge: JudgeDecision): string => say("show.judge", { verdict: say(`judge.${judge.verdict}`), reason: judge.reason })
 
 /** Crea el controlador. Sin efectos hasta que se llama a sus métodos. */
 export function createLearnController(deps: LearnDeps): LearnController {
@@ -674,7 +695,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const clean = deps.redact(input.text)
       const delta = [`[tool] Source: ${input.label.replace(/\s+/g, " ").slice(0, 200)}`, ...clean.split("\n").map((line) => `[tool] ${line}`)].join("\n")
       const requestID = `learn_${randomUUID()}`
-      deps.requests.set(requestID, { rootID: input.rootID, at: now, delta })
+      deps.requests.set(requestID, { rootID: input.rootID, at: now, delta, document: true })
       expire(now)
       const sent = await deps.promptLibrarian(renderLearnPass(requestID, input.rootID, delta, [], "", seenBeforeLines(history(), delta), skillsBlock(delta)), { pass: true, rotateAllowed: !consolidating() })
       if (!sent) deps.requests.delete(requestID)
@@ -686,195 +707,13 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const requestID = typeof input.requestID === "string" ? input.requestID : ""
       const request = deps.requests.get(requestID)
       if (!request || deps.now() - request.at > REQUEST_TTL_MS) return "error: learning requestID is invalid or expired"
-      const list = Array.isArray(input.items) ? input.items : []
-      // 2.5.4: discards do not count toward the cap of items to keep; all items together have their own cap.
-      const kept = list.filter((raw) => (raw as { action?: unknown } | null)?.action !== "discard").length
-      if (list.length > MAX_ITEMS_PER_CALL) return `error: at most ${MAX_ITEMS_PER_CALL} items per call, discards included`
-      if (kept > MAX_PROPOSALS_PER_CALL) return `error: at most ${MAX_PROPOSALS_PER_CALL} items per call that are not discards`
-      if (list.length === 0) {
-        deps.requests.delete(requestID)
-        return "no items. Then reply exactly: ok."
+      if (request.running) return "error: a call with this requestID is still being decided; do not repeat it. Then reply exactly: ok."
+      request.running = true
+      try {
+        return await learnItems(requestID, request, input)
+      } finally {
+        request.running = false
       }
-      const now = deps.now()
-      const notes: string[] = []
-      let applied = 0
-      let queued = 0
-      let discarded = 0
-      let rejected = 0
-      let folded = 0
-      // 2.5.4: what this call left waiting for the person (staged), for the one `learn.pending` announcement below.
-      let pendingAdded = 0
-      let pendingSkills = 0
-      // One log line per rejected item: requestID, type, title (redacted, 80 chars) and reason. Never body or evidence.
-      // 2.5.4: a secret in the title shows as its label only (logTitle); a secret rejection also says which fields held it.
-      const logRejected = (raw: unknown, reason: string, secretIn?: readonly string[]) => {
-        const fields = (typeof raw === "object" && raw !== null ? raw : {}) as { type?: unknown; title?: unknown }
-        const type = typeof fields.type === "string" ? fields.type.replace(/\s+/g, " ").trim().slice(0, 20) : ""
-        const title = typeof fields.title === "string" ? logTitle(fields.title, deps.redact) : ""
-        const where = secretIn && secretIn.length > 0 ? ` secretIn=${secretIn.join(",")}` : ""
-        pluginLog("warn", `[apex.learn] item rejected: requestID=${requestID} type=${type || "?"} title=${JSON.stringify(title)} reason=${reason}${where}`)
-      }
-      for (const raw of list) {
-        const checked = validateProposal(raw)
-        if (!checked.ok) {
-          rejected++
-          notes.push(`rejected: ${checked.error}`)
-          logRejected(raw, checked.error)
-          continue
-        }
-        const v = checked.value
-        // Scanner and redaction: a detected secret (text the redaction changes) is not saved.
-        const scan = scanProposal({ title: v.title, body: v.body, evidence: v.evidence }, deps.redact)
-        if (scan.reject) {
-          rejected++
-          notes.push(`scanner rejected: ${scan.reject}`)
-          const secretIn = (["title", "body", "evidence"] as const).filter((field) => /\[SECRET:/.test(v[field]) || deps.redact(v[field]) !== v[field])
-          logRejected(raw, `scanner: ${scan.reject}`, secretIn)
-          continue
-        }
-        const fields = raw as { action?: unknown; target?: unknown; note?: unknown; scope?: unknown }
-        // 2.4.15: a skill that belongs to one project goes to that project's skills folder. Only with a usable project.
-        let projectScope: { scope: "project"; projectId: string } | undefined
-        if (fields.scope === "project" && v.type === "skill") {
-          if (request.projectId && deps.projectSkillsDir?.(request.projectId)) projectScope = { scope: "project", projectId: request.projectId }
-          else notes.push("scope project ignored: this work has no project of its own, the skill stays global")
-        }
-        let draft: StoredProposal = {
-          id: proposalId(),
-          rootID: request.rootID,
-          ...(v.project ? { project: v.project } : {}),
-          ...(v.person ? { person: v.person } : {}),
-          type: v.type,
-          title: v.title,
-          body: v.body,
-          evidence: v.evidence,
-          confidence: v.confidence,
-          flags: scan.flags,
-          ...(projectScope ?? {}),
-          status: "queued",
-          createdAt: now,
-          updatedAt: now,
-        }
-        const decision = stageDecision(draft, { proposalID: draft.id, action: fields.action, target: fields.target, note: fields.note }, skillExists(request.projectId))
-        if (!decision.ok) {
-          rejected++
-          notes.push(`rejected: ${decision.error}`)
-          logRejected(raw, decision.error)
-          continue
-        }
-        if (decision.status === "discarded") {
-          addProposals(dir, [{ ...draft, status: "discarded", staged: decision.staged }])
-          discarded++
-          continue
-        }
-        // 2.5.4: an update goes where the skill is (resolved here, once, and saved on the proposal for the approval).
-        if (v.type === "skill" && decision.staged.action === "update" && decision.staged.target) {
-          const home = skillHome(decision.staged.target, request.projectId)
-          const { scope: _scope, projectId: _projectId, ...rest } = draft
-          if (home) draft = { ...rest, ...home }
-        }
-        // 2.5.4: the same skill already waits: one more sighting, before the gate, so it neither passes the gate again nor
-        // counts against this pass or the open skills. An update folds only into the same update (same skill, same text): its
-        // body is the full corrected text, so a different one is its own row, never dropped.
-        if (v.type === "skill") {
-          const { action, target } = decision.staged
-          const twin = foldTarget(all(), v.title, "skill", (entry) => {
-            if ((entry.staged?.action ?? "create") !== action) return false
-            return action !== "update" || (entry.staged?.target === target && entry.projectId === draft.projectId && entry.body === v.body)
-          })
-          if (twin && addSighting(dir, twin.id, { rootID: request.rootID, at: now }, now)) {
-            folded++
-            notes.push(`seen again: folded into ${twin.id}`)
-            continue
-          }
-        }
-        // 2.5.4 gate: a skill create needs SKILL_MIN_OCCURRENCES in SKILL_MIN_SESSIONS sessions (counted by apex), one skill
-        // per pass, MAX_OPEN_SKILLS waiting. Otherwise it is kept as a lesson for the log, never auto-written, with the reason.
-        let item: StoredProposal = draft
-        let staged = decision.staged
-        let demoted = false
-        if (v.type === "skill") {
-          const gate = skillGate({ items: all(), history: readArchive(dir), title: v.title, action: staged.action, current: { rootID: request.rootID, at: now }, skillsThisPass: request.skills ?? 0 })
-          if (gate.ok) {
-            request.skills = (request.skills ?? 0) + 1
-            if (gate.ids.length > 0) item = { ...draft, matched: gate.ids }
-          } else {
-            const { scope: _scope, projectId: _projectId, ...rest } = draft
-            item = { ...rest, type: "lesson" }
-            staged = { action: "create", target: "log", note: `kept as a lesson: ${gate.reason}`.slice(0, 400) }
-            demoted = true
-            notes.push(`skill "${v.title.slice(0, 60)}" kept as a lesson: ${gate.reason}`)
-            pluginLog("info", `[apex.learn] skill kept as a lesson: requestID=${requestID} title=${JSON.stringify(logTitle(v.title, deps.redact))} reason=${gate.reason}`)
-          }
-        }
-        const level = autoLevel()
-        const verdict = demoted ? ({ write: false, reason: "skill kept as a lesson" } as const) : autoVerdict({
-          level,
-          type: v.type,
-          flags: scan.flags,
-          delta: request.delta,
-          evidence: v.evidence,
-          title: v.title,
-          body: v.body,
-          hasEntity: entityNamed(staged.target) !== undefined,
-          redactActive: deps.redactActive,
-          wikiApply: wiki.apply,
-          unquotedToday: unquotedWritesToday(now),
-        })
-        // A title already in the log (this month; at `wiki` also the previous one): at `wiki` it is discarded,
-        // at `quoted` it waits for approval as in 2.1. Only items that write a log entry have a title there.
-        const logs = item.type === "lesson" || item.type === "correction" || item.type === "preference"
-        const duplicate = verdict.write && logs && logHasTitle(wiki.dir, v.title, new Date(now), level === "wiki" ? 1 : 0)
-        if (duplicate && level === "wiki") {
-          addProposals(dir, [{ ...item, status: "discarded", staged: { action: "discard", note: "duplicate" } }])
-          discarded++
-          continue
-        }
-        const decided: StoredProposal = { ...item, status: "staged", staged }
-        if (verdict.write && !duplicate) {
-          // Crash safety: stored as staged BEFORE the write, then marked applied. Never stored as queued:
-          // a later pass would offer it again and could write it twice.
-          addProposals(dir, [decided])
-          const outcome = await applyOne(decided, now, verdict.source)
-          patchProposal(dir, decided.id, { status: outcome.status, staged, ...(outcome.status === "applied" ? { source: verdict.source } : {}) }, now)
-          if (outcome.status === "applied") applied++
-          else queued++
-          if (outcome.status === "staged") pendingAdded++
-          notes.push(outcome.text.model)
-          continue
-        }
-        // 2.5.4: the same item already waits (title match): one more sighting on it, not a new row. A skill that passed
-        // the gate is its own proposal (it lists the ones it matched).
-        // An update kept as a lesson (over a cap) folds only into the same text, so its body is not lost either.
-        const keptUpdate = demoted && decision.staged.action === "update"
-        const twin = item.type === "skill" ? undefined : foldTarget(all(), v.title, item.type, (entry) => !keptUpdate || entry.body === v.body)
-        if (twin && addSighting(dir, twin.id, { rootID: request.rootID, at: now }, now)) {
-          folded++
-          notes.push(`seen again: folded into ${twin.id}`)
-          continue
-        }
-        // Not auto-applied: waits in /learn-pending for a person. Never rejected for this reason.
-        addProposals(dir, [decided])
-        queued++
-        pendingAdded++
-        if (item.type === "skill") pendingSkills++
-      }
-      if (pendingAdded > 0 && deps.announce) {
-        try {
-          deps.announce({ added: pendingAdded, skills: pendingSkills, pending: all().filter((entry) => entry.status === "staged").length, id: randomUUID() })
-        } catch (error) {
-          pluginLog("warn", `[apex.learn] learn.pending not announced: ${String(error)}`)
-        }
-      }
-      const accepted = applied + queued + discarded + folded
-      const report = `learned: ${applied} written to wiki, ${queued} queued for approval (/learn-pending), ${discarded} discarded${folded > 0 ? `, ${folded} seen again (folded into a pending proposal)` : ""}${notes.length > 0 ? `. ${notes.join("; ")}` : ""}`
-      if (accepted === 0 && rejected > 0 && !request.retried) {
-        // Nothing accepted: the pass stays open for exactly one more call.
-        request.retried = true
-        return `${report}. Fix the rejected items and call ${LIBRARIAN_LEARN_TOOL} once more with the same requestID.`
-      }
-      deps.requests.delete(requestID)
-      return `${report}. Then reply exactly: ok.`
     },
 
     stage(sessionID, input) {
@@ -985,7 +824,9 @@ export function createLearnController(deps: LearnDeps): LearnController {
           if (!peek.fresh) continue
           // Same threshold as the idle review: a session with almost no work is not worth the model.
           if (peek.counts.userTurns < settings.minUserTurns && peek.counts.toolCalls < settings.minToolCalls) continue
-          const delta = peek.text.length > budget ? peek.text.slice(peek.text.length - budget) : peek.text
+          const delta = newestLines(peek.text, budget)
+          // Not one line fits in what is left of the day's budget: this session waits for the next pass.
+          if (delta === "") break
           const now = deps.now()
           const requestID = `learn_${randomUUID()}`
           // The session's own project, not the one of the window that runs the pass: a project skill goes to its project.
@@ -1282,11 +1123,12 @@ export function createLearnController(deps: LearnDeps): LearnController {
    * a `User` salvo destino explícito; lecciones y correcciones solo si nombran una entidad) y siempre
    * una entrada en el registro cronológico. Si algo falla, la propuesta sigue en cola.
    */
-  function applyWiki(item: StoredProposal, now: number, source: WriteSource): { status: StoredProposal["status"]; text: LearnText } {
+  /** `logOnly`: a write nobody approved goes to the log, never to an entity page (the User profile included). */
+  function applyWiki(item: StoredProposal, now: number, source: WriteSource, options: { readonly logOnly?: boolean } = {}): { status: StoredProposal["status"]; text: LearnText } {
     const named = entityNamed(item.staged?.target)
     const where: LearnText[] = []
     try {
-      if (item.type === "preference" || named) {
+      if (!options.logOnly && (item.type === "preference" || named)) {
         const result = writeEntityPage(
           named ?? "User",
           item.type === "preference" ? "prefers" : "facts",
@@ -1349,20 +1191,210 @@ export function createLearnController(deps: LearnDeps): LearnController {
     return sayN(say, "consolidateSent", candidates.length)
   }
 
+  /** The items of one call of the librarian: checked, folded, and written, discarded or left for the person. */
+  async function learnItems(requestID: string, request: LearnRequest, input: { readonly items?: unknown }): Promise<string> {
+    const list = Array.isArray(input.items) ? input.items : []
+    // 2.5.4: discards do not count toward the cap of items to keep; all items together have their own cap.
+    const kept = list.filter((raw) => (raw as { action?: unknown } | null)?.action !== "discard").length
+    if (list.length > MAX_ITEMS_PER_CALL) return `error: at most ${MAX_ITEMS_PER_CALL} items per call, discards included`
+    if (kept > MAX_PROPOSALS_PER_CALL) return `error: at most ${MAX_PROPOSALS_PER_CALL} items per call that are not discards`
+    if (list.length === 0) {
+      deps.requests.delete(requestID)
+      return "no items. Then reply exactly: ok."
+    }
+    const now = deps.now()
+    const notes: string[] = []
+    let applied = 0
+    let queued = 0
+    let discarded = 0
+    let rejected = 0
+    let folded = 0
+    // 2.5.4: what this call left waiting for the person (staged), for the one `learn.pending` announcement below.
+    let pendingAdded = 0
+    let pendingSkills = 0
+    // One log line per rejected item: requestID, type, title (redacted, 80 chars) and reason. Never body or evidence.
+    // 2.5.4: a secret in the title shows as its label only (logTitle); a secret rejection also says which fields held it.
+    const logRejected = (raw: unknown, reason: string, secretIn?: readonly string[]) => {
+      const fields = (typeof raw === "object" && raw !== null ? raw : {}) as { type?: unknown; title?: unknown }
+      const type = typeof fields.type === "string" ? fields.type.replace(/\s+/g, " ").trim().slice(0, 20) : ""
+      const title = typeof fields.title === "string" ? logTitle(fields.title, deps.redact) : ""
+      const where = secretIn && secretIn.length > 0 ? ` secretIn=${secretIn.join(",")}` : ""
+      pluginLog("warn", `[apex.learn] item rejected: requestID=${requestID} type=${type || "?"} title=${JSON.stringify(title)} reason=${reason}${where}`)
+    }
+    for (const raw of list) {
+      const checked = validateProposal(raw)
+      if (!checked.ok) {
+        rejected++
+        notes.push(`rejected: ${checked.error}`)
+        logRejected(raw, checked.error)
+        continue
+      }
+      const v = checked.value
+      // Scanner and redaction: a detected secret (text the redaction changes) is not saved.
+      const scan = scanProposal({ title: v.title, body: v.body, evidence: v.evidence }, deps.redact)
+      if (scan.reject) {
+        rejected++
+        notes.push(`scanner rejected: ${scan.reject}`)
+        const secretIn = (["title", "body", "evidence"] as const).filter((field) => /\[SECRET:/.test(v[field]) || deps.redact(v[field]) !== v[field])
+        logRejected(raw, `scanner: ${scan.reject}`, secretIn)
+        continue
+      }
+      const fields = raw as { action?: unknown; target?: unknown; note?: unknown; scope?: unknown }
+      // 2.4.15: a skill that belongs to one project goes to that project's skills folder. Only with a usable project.
+      let projectScope: { scope: "project"; projectId: string } | undefined
+      if (fields.scope === "project" && v.type === "skill") {
+        if (request.projectId && deps.projectSkillsDir?.(request.projectId)) projectScope = { scope: "project", projectId: request.projectId }
+        else notes.push("scope project ignored: this work has no project of its own, the skill stays global")
+      }
+      let draft: StoredProposal = {
+        id: proposalId(),
+        rootID: request.rootID,
+        ...(v.project ? { project: v.project } : {}),
+        ...(v.person ? { person: v.person } : {}),
+        type: v.type,
+        title: v.title,
+        body: v.body,
+        evidence: v.evidence,
+        confidence: v.confidence,
+        flags: scan.flags,
+        ...(projectScope ?? {}),
+        status: "queued",
+        createdAt: now,
+        updatedAt: now,
+      }
+      const decision = stageDecision(draft, { proposalID: draft.id, action: fields.action, target: fields.target, note: fields.note }, skillExists(request.projectId))
+      if (!decision.ok) {
+        rejected++
+        notes.push(`rejected: ${decision.error}`)
+        logRejected(raw, decision.error)
+        continue
+      }
+      if (decision.status === "discarded") {
+        addProposals(dir, [{ ...draft, status: "discarded", staged: decision.staged }])
+        discarded++
+        continue
+      }
+      // 2.5.4: an update goes where the skill is (resolved here, once, and saved on the proposal for the approval).
+      if (v.type === "skill" && decision.staged.action === "update" && decision.staged.target) {
+        const home = skillHome(decision.staged.target, request.projectId)
+        const { scope: _scope, projectId: _projectId, ...rest } = draft
+        if (home) draft = { ...rest, ...home }
+      }
+      // 2.5.4: the same skill already waits: one more sighting, before the gate, so it neither passes the gate again nor
+      // counts against this pass or the open skills. An update folds only into the same update (same skill, same text): its
+      // body is the full corrected text, so a different one is its own row, never dropped.
+      if (v.type === "skill") {
+        const { action, target } = decision.staged
+        const twin = foldTarget(all(), v.title, "skill", (entry) => {
+          if ((entry.staged?.action ?? "create") !== action) return false
+          return action !== "update" || (entry.staged?.target === target && entry.projectId === draft.projectId && entry.body === v.body)
+        })
+        if (twin && addSighting(dir, twin.id, { rootID: request.rootID, at: now }, now)) {
+          folded++
+          notes.push(`seen again: folded into ${twin.id}`)
+          continue
+        }
+      }
+      // 2.5.4 gate: a skill create needs SKILL_MIN_OCCURRENCES in SKILL_MIN_SESSIONS sessions (counted by apex), one skill
+      // per pass, MAX_OPEN_SKILLS waiting. Otherwise it is kept as a lesson for the log, never auto-written, with the reason.
+      let item: StoredProposal = draft
+      let staged = decision.staged
+      let demoted = false
+      if (v.type === "skill") {
+        const gate = skillGate({ items: all(), history: readArchive(dir), title: v.title, action: staged.action, current: { rootID: request.rootID, at: now }, skillsThisPass: request.skills ?? 0 })
+        if (gate.ok) {
+          request.skills = (request.skills ?? 0) + 1
+          if (gate.ids.length > 0) item = { ...draft, matched: gate.ids }
+        } else {
+          const { scope: _scope, projectId: _projectId, ...rest } = draft
+          item = { ...rest, type: "lesson" }
+          staged = { action: "create", target: "log", note: `kept as a lesson: ${gate.reason}`.slice(0, 400) }
+          demoted = true
+          notes.push(`skill "${v.title.slice(0, 60)}" kept as a lesson: ${gate.reason}`)
+          pluginLog("info", `[apex.learn] skill kept as a lesson: requestID=${requestID} title=${JSON.stringify(logTitle(v.title, deps.redact))} reason=${gate.reason}`)
+        }
+      }
+      const level = autoLevel()
+      const verdict: AutoDecision = demoted
+        ? { action: "stage", reason: "skill kept as a lesson" }
+        : await decideAuto(
+            { type: v.type, title: v.title, body: v.body, evidence: v.evidence, flags: scan.flags, hasEntity: entityNamed(staged.target) !== undefined },
+            {
+              level,
+              delta: request.delta,
+              ...(request.document ? { document: true } : {}),
+              redactActive: deps.redactActive,
+              wikiApply: wiki.apply,
+              takeJudgeCall: () => takeJudgeCall(dir, deps.now(), JUDGE_CALLS_PER_DAY),
+              titleInLog: (title, monthsBack) => logHasTitle(wiki.dir, title, new Date(now), monthsBack),
+              waiting: (title, type) => foldTarget(all(), title, type as StoredProposal["type"]) !== undefined,
+              known: (text, limit) => searchRecall(wiki.dir, text, { now, limit }),
+              orders: () => readOrders(wiki.dir).map((order) => `${order.topic}: ${order.instruction}`),
+              ...(deps.judge ? { judge: deps.judge } : {}),
+              redact: deps.redact,
+              now: deps.now,
+            },
+          )
+      if (verdict.judge) item = { ...item, judge: verdict.judge }
+      if (verdict.action === "discard") {
+        addProposals(dir, [{ ...item, status: "discarded", staged: { action: "discard", note: verdict.note } }])
+        discarded++
+        continue
+      }
+      // Unattended only: why it waits goes with the proposal. The judge's own reason is already in `judge`.
+      if (verdict.action === "stage" && level === "wiki" && !demoted && !verdict.judge) item = { ...item, waits: verdict.reason }
+      const decided: StoredProposal = { ...item, status: "staged", staged }
+      if (verdict.action === "write") {
+        // Crash safety: stored as staged BEFORE the write, then marked applied. Never stored as queued:
+        // a later pass would offer it again and could write it twice.
+        addProposals(dir, [decided])
+        const outcome = applyWiki(decided, now, verdict.source, { logOnly: true })
+        patchProposal(dir, decided.id, { status: outcome.status, staged, ...(outcome.status === "applied" ? { source: verdict.source } : {}) }, now)
+        if (outcome.status === "applied") applied++
+        else queued++
+        if (outcome.status === "staged") pendingAdded++
+        notes.push(outcome.text.model)
+        continue
+      }
+      // 2.5.4: the same item already waits (title match): one more sighting on it, not a new row. A skill that passed
+      // the gate is its own proposal (it lists the ones it matched).
+      // An update kept as a lesson (over a cap) folds only into the same text, so its body is not lost either.
+      const keptUpdate = demoted && decision.staged.action === "update"
+      const twin = item.type === "skill" ? undefined : foldTarget(all(), v.title, item.type, (entry) => !keptUpdate || entry.body === v.body)
+      if (twin && addSighting(dir, twin.id, { rootID: request.rootID, at: now }, now)) {
+        folded++
+        notes.push(`seen again: folded into ${twin.id}`)
+        continue
+      }
+      // Not auto-applied: waits in /learn-pending for a person. Never rejected for this reason.
+      addProposals(dir, [decided])
+      queued++
+      pendingAdded++
+      if (item.type === "skill") pendingSkills++
+    }
+    if (pendingAdded > 0 && deps.announce) {
+      try {
+        deps.announce({ added: pendingAdded, skills: pendingSkills, pending: all().filter((entry) => entry.status === "staged").length, id: randomUUID() })
+      } catch (error) {
+        pluginLog("warn", `[apex.learn] learn.pending not announced: ${String(error)}`)
+      }
+    }
+    const accepted = applied + queued + discarded + folded
+    const report = `learned: ${applied} written to wiki, ${queued} queued for approval (/learn-pending), ${discarded} discarded${folded > 0 ? `, ${folded} seen again (folded into a pending proposal)` : ""}${notes.length > 0 ? `. ${notes.join("; ")}` : ""}`
+    if (accepted === 0 && rejected > 0 && !request.retried) {
+      // Nothing accepted: the pass stays open for exactly one more call.
+      request.retried = true
+      return `${report}. Fix the rejected items and call ${LIBRARIAN_LEARN_TOOL} once more with the same requestID.`
+    }
+    deps.requests.delete(requestID)
+    return `${report}. Then reply exactly: ok.`
+  }
+
   /** The level in force. Old booleans: `true` or unset = quoted (2.1 behaviour), `false` = off. */
   function autoLevel(): AutoApplyLevel {
     const value = settings.autoApply
     if (value === false) return "off"
     return value === "off" || value === "wiki" ? value : "quoted"
-  }
-
-  /**
-   * Auto-writes of today (local day) vouched by an [agent] or [tool] line, not by the person's quote. Counted from
-   * the stored proposals, so a restart does not reset the cap.
-   */
-  function unquotedWritesToday(now: number): number {
-    const today = new Date(now).toDateString()
-    return all().filter((item) => item.status === "applied" && (item.source === "agent" || item.source === "tool") && new Date(item.updatedAt).toDateString() === today).length
   }
 
   /**
@@ -1697,6 +1729,8 @@ export function liveLearnDeps(
     readonly promoteDir?: string
     /** Modelo del bibliotecario para ESTE pase (core/learn-librarian.ts): se elige en cada pase, no al cargar. */
     readonly librarianModel?: () => string | undefined
+    /** Model of the judge (fast tier, `provider/model#variant`), chosen at every call. */
+    readonly judgeModel?: () => string | undefined
   },
 ): LearnDeps {
   const directory = ctx.location?.directory ?? process.cwd()
@@ -1750,7 +1784,7 @@ export function liveLearnDeps(
     activity: (rootID) => {
       const planLine = helpers.planLine?.(rootID) ?? ""
       const room = planLine ? planLine.length + 1 : 0
-      return peekRootActivity(ctx, rootID, Math.max(0, helpers.maxChars - room), helpers.redact, registryDirectory(), LEARN_CURSOR_KEY, {})
+      return peekRootActivity(ctx, rootID, Math.max(0, helpers.maxChars - room), helpers.redact, registryDirectory(), LEARN_CURSOR_KEY, { ownWords: true })
     },
     ...(helpers.planLine ? { planLine: helpers.planLine } : {}),
     saveCursor: (rootID, cursor) => saveActivityCursor(rootID, cursor, registryDirectory(), LEARN_CURSOR_KEY),
@@ -1796,6 +1830,15 @@ export function liveLearnDeps(
     },
     redact: helpers.redact,
     redactActive: helpers.redactActive,
+    ...(helpers.judgeModel && hostHas(ctx, "experimental.generate.text")
+      ? {
+          judge: generateJudge(
+            (input, signal) => Effect.runPromise(ctx.experimental.generate.text(input as never) as Effect.Effect<{ text: string }, unknown>, { signal }),
+            helpers.judgeModel,
+            parseModel,
+          ),
+        }
+      : {}),
     parcel: {
       read: readParcel,
       add: (rootID, form) => {

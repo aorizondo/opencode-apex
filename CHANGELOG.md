@@ -3,6 +3,27 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.6] — 2026-12-31
+
+### Changed
+
+- **Unattended learning (`advisor.learn.autoApply: "wiki"`) writes much less, and only to the log.** Alone, apex now writes only what rests on your own words, a lesson, a correction or a preference, and each write also needs the judge's yes (at most 10 a day). **What only an agent vouches for is no longer written alone, at any level**: in a replay of 463 real proposals, you had already rejected 6 of the 7 such facts it would have written. Entity pages, your profile, `skill.suggest`, items from documents and what only a `[tool]` line shows used to be written and now wait for you.
+- **A keyword check now makes lessons about permissions, credentials, publishing, deletion or autonomy wait for you at every level of `advisor.learn.autoApply`**, the default `quoted` included, in English or Spanish, even in your own words (names such as `GITHUB_TOKEN`, `DB_PASSWORD` or `clientSecret` included). Before, `quoted` saved such a lesson when it quoted you. The check is wide on purpose, so expect more in `/learn-pending`, but it is a list of words and phrases: it can miss a phrasing it does not know.
+- **A quote of yours no longer vouches for text you did not say.** When most of the words of a lesson's title and body are not in your own messages, it waits for you, at every level. Words are compared as written and the librarian writes in English, so lessons from messages in another language almost always wait. **Expect very few notes saved alone**: in a replay of 477 real proposals of a Spanish-speaking user, all of them would now wait. Approve them with `/learn-pending`.
+- **`autonomy: "unattended"` no longer switches unattended learning on.** It gives `advisor.learn.autoApply: "quoted"` (before: `"wiki"`); `"wiki"` is reached only by writing that key.
+- **The librarian keeps less**: no status, product requests, unconfirmed guesses or what the code already shows, and no rule or wish of yours taken from an agent's line. Its session rotates once, since its prompt changed.
+
+### Added
+
+- **A judge for unattended writes.** One short generation on the fast tier, with the item, its place in the conversation (without `[event]` or `[unmarked]` lines), the closest memory entries and your standing orders, all redacted. It holds a request about the work at hand worded as a lasting preference, and any claim beyond the evidence. It fails closed: an error, a timeout, a malformed answer, text that tries to talk to it or any doubt leaves the item waiting. Its calls are counted when made, under a file lock, at most 10 a day; when the count cannot be read or locked, the item waits. Its decision and reason, or the rule that made an item wait, show in `/learn-show`, the approval form and the Proposals tab.
+- `scripts/learn-replay.ts`: replays past proposals through the same code and reports what would have been written alone. It reads the proposals, the memory and the sessions, and changes none of them.
+
+### Fixed
+
+- **Learning took other people's words for yours**, at the default level too. The voice agent's turns in a call transcript (`[Voice delta]`), messages other plugins, automations or API calls send, the passages you quote with `>`, fenced blocks and pasted logs reached the librarian as `[user]` lines, so they could be saved as if you had said them. OpenCode does not mark a prompt you typed, so a message now counts as yours only when it carries the keys OpenCode Desktop writes on a typed prompt, and no other. What you type in the terminal client or with `opencode run`, and your turns in a voice call, carry no such key: learning still reads them, as `[unmarked]` lines, and proposes from them, but what rests on them is never saved alone. A metadata key apex does not know is named once in the plugin log. The quote itself, not the rest of its line, must now be about the item.
+- The daily learning pass could cut a conversation in the middle of a line, and the rest of that line could then read as your own words. It now starts at a whole line. A line break in a tool's name could do the same; the name is now one short piece of text.
+- At `wiki`, a `correction` with the same title as a log entry was discarded as a duplicate of the entry it corrects. It now waits for you.
+
 ## [2.5.5] — 2026-12-31
 
 ### Added

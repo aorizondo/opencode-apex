@@ -70,6 +70,9 @@ console.log("\n## The learn section of the Proposals tab")
   const flagged = describeLearn("en", toLearnItem(raw({ flags: ["directive"] }))!, false)
   check("scanner flags are shown", flagged.flags === "Flagged by the scanner: directive", flagged)
 
+  const waits = describeLearn("en", toLearnItem(raw({ why: "only on a tool line" }))!, false)
+  check("why it was not written alone is shown, and only when there is a reason", waits.why === "Why it waits for you: only on a tool line" && flagged.why === undefined, waits)
+
   check("a decide reply: the controller's words", learnReplyText("en", { status: "rejected", text: "[apex · learn]\nrejected: X" }) === "[apex · learn]\nrejected: X")
   check("a decide reply: the error's words", learnReplyText("en", { error: "id must be a learn proposal id", code: "bad-input" }) === "id must be a learn proposal id")
   check("a decide reply: learning off, in the window's language", learnReplyText("es", { error: "learning is off", code: "learn-off" }).startsWith("El aprendizaje está apagado"))

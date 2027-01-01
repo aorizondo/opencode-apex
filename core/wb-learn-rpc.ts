@@ -40,6 +40,7 @@ export function learnView(item: StoredProposal) {
     flags: [...item.flags],
     action: item.staged?.action ?? null,
     ...(item.staged?.target ? { target: item.staged.target } : {}),
+    ...(item.judge || item.waits ? { why: item.judge?.reason ?? item.waits } : {}),
     createdAt: item.createdAt,
     sightings: {
       count: sightings.length,

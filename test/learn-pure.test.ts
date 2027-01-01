@@ -342,6 +342,7 @@ const WIKI = await import(`${APEX}/core/wiki.ts`)
   const longBody = "Usa el puerto 9090 para el servidor de pruebas, revisando antes la configuración del proxy y el registro de errores del equipo."
   check("quote: unrelated [user] quote, event-derived body: not vouched", !quotedFromUser("[user] regla concreta, dicha por la persona\n[event] Usa el puerto 9090", "regla concreta", "Usa el puerto", longBody))
   check("quote: a [user] quote sharing 3 content words with title+body: vouched", quotedFromUser("[user] puerto 9090 para pruebas del servidor", "puerto 9090 para pruebas", "Usa el puerto", longBody))
+  check("quote: words shared only by the rest of the line do not vouch", !quotedFromUser("[user] regla concreta, puerto 9090 para pruebas del servidor", "regla concreta", "Usa el puerto", longBody))
   check("quote: a quote a third of the body long: vouched without shared words", quotedFromUser("[user] regla concreta, dicha", "regla concreta", "Otra cosa", "Regla concreta."))
   check("quote: quote only in an [event] line: not vouched", !quotedFromUser("[event] siempre dry-run antes de aplicar", "siempre dry-run antes de aplicar", "Dry-run", "Siempre dry-run antes de aplicar."))
   check("quote: shorter than QUOTE_MIN: never", !quotedFromUser("[user] sí", "sí", "Sí", "Sí."))

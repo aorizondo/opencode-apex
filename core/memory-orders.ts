@@ -74,6 +74,11 @@ function loadStrict(dir: string): MemoryOrder[] {
   return raw.filter(isOrder)
 }
 
+/** Every order, whatever its scope. Throws when the file is corrupt: for a caller that must not take "unreadable" for "none". */
+export function readOrders(dir: string): MemoryOrder[] {
+  return loadStrict(dir)
+}
+
 /** Lectura para consultas: un fichero corrupto da lista vacía y avisa. */
 function loadLenient(dir: string): MemoryOrder[] {
   try {

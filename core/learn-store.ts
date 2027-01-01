@@ -15,10 +15,11 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
-import { withFileLock } from "./registry.js"
+import { tryFileLock, withFileLock } from "./registry.js"
 import { stateDirectory } from "./server-endpoint.js"
 import { parseSkillFile, type PackagedSkill } from "./skills.js"
 import { expiredPending, isLearnedSkillId, SIGHTINGS_MAX, type Confidence, type ProposalType, type Sighting, type WriteSource } from "./learn-proposals.js"
+import type { JudgeDecision } from "./learn-judge.js"
 import { mtimeMs, withWikiLock } from "./wiki.js"
 import { assertWritable, forwardPath } from "./memory-home.js"
 import { personSay } from "./speaking.js"
@@ -53,7 +54,7 @@ export interface StoredProposal {
   readonly error?: string
   /** Learning passes that offered this proposal to the librarian without a decision. */
   readonly offers?: number
-  /** Who vouched for it when it was written (2.2): the daily cap of unquoted auto-writes counts these. */
+  /** Who vouched for it when it was written (2.2). */
   readonly source?: WriteSource
   /** 2.4.15, skills only: `project` = it belongs to the project `projectId` and is written in that project's skills folder. */
   readonly scope?: "project"
@@ -62,6 +63,10 @@ export interface StoredProposal {
   readonly seen?: readonly Sighting[]
   /** 2.5.4, skills: the earlier proposals whose recurrence let this skill through the gate. */
   readonly matched?: readonly string[]
+  /** `autoApply: "wiki"`: what the judge decided and why (core/learn-judge.ts). */
+  readonly judge?: JudgeDecision
+  /** `autoApply: "wiki"`: why it waits for the person, when the code decided it and not the judge. */
+  readonly waits?: string
   /** 2.5.4: brought back from the archive; the expiry clock starts again here. */
   readonly restoredAt?: number
 }
@@ -117,6 +122,7 @@ export interface LedgerEntry {
 const PROPOSALS_FILE = "proposals.json"
 const ARCHIVE_FILE = "proposals-archive.json"
 const LEDGER_FILE = "ledger.jsonl"
+const JUDGE_CALLS_FILE = "judge-calls.json"
 
 /** Directorio del almacén (por defecto bajo el estado de OpenCode). */
 export function learnDirectory(base: string = stateDirectory()): string {
@@ -168,6 +174,49 @@ export function patchProposal(dir: string, id: string, patch: Partial<StoredProp
     }),
   )
   return updated
+}
+
+/**
+ * Takes one judge call of the local day's budget (`autoApply: "wiki"`, core/learn-auto.ts). The check and the count are one step
+ * under the file lock of `judge-calls.json`, so two passes at once cannot both take the last call. False, and the item waits, when
+ * the budget is spent and also when that cannot be known: no lock within `waitMs`, or a count that cannot be read or saved. A
+ * corrupt count is replaced by a spent day, so the next day starts again.
+ */
+export function takeJudgeCall(dir: string, now: number, cap: number, waitMs = 2_000): boolean {
+  const file = join(dir, JUDGE_CALLS_FILE)
+  const day = new Date(now).toDateString()
+  const save = (count: number) => writeAtomic(file, JSON.stringify({ day, count }))
+  try {
+    return (
+      tryFileLock(file, () => {
+        if (!existsSync(file)) {
+          save(1)
+          return cap > 0
+        }
+        const stored = storedCalls(readFileSync(file, "utf8"))
+        if (!stored) {
+          save(cap)
+          return false
+        }
+        const count = stored.day === day ? stored.count : 0
+        if (count >= cap) return false
+        save(count + 1)
+        return true
+      }, waitMs) ?? false
+    )
+  } catch {
+    return false
+  }
+}
+
+/** The stored count, or undefined when it is not one. */
+function storedCalls(text: string): { readonly day: string; readonly count: number } | undefined {
+  try {
+    const value = JSON.parse(text) as { day?: unknown; count?: unknown } | null
+    return typeof value?.day === "string" && !Number.isNaN(Date.parse(value.day)) && Number.isInteger(value.count) && (value.count as number) >= 0 ? { day: value.day, count: value.count as number } : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Folds one more sighting into a pending proposal (2.5.4). Undefined when it is gone or no longer pending. */

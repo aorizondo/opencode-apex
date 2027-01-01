@@ -378,6 +378,8 @@ export interface LearnOffer {
   readonly flags: readonly string[]
   readonly action?: string
   readonly target?: string
+  /** Why it waits (unattended learning): the judge's decision, or the rule that kept it. */
+  readonly why?: string
 }
 
 /**
@@ -401,8 +403,8 @@ export function learnApprovalDraft(
       label: truncate(`[${offer.type}] ${redact(offer.title)}`, 120),
       // El cuerpo va en la descripción: la persona aprueba lo que lee, no solo el título (oracle, 3).
       description: truncate(
-        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}${learn("offerEvidence", { evidence: truncate(redact(offer.evidence), 120) })}${warnings}`,
-        400,
+        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}${learn("offerEvidence", { evidence: truncate(redact(offer.evidence), 120) })}${warnings}${offer.why ? ` · ${truncate(redact(offer.why), 160)}` : ""}`,
+        offer.why ? 560 : 400,
       ),
     }
   })

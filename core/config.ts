@@ -506,8 +506,8 @@ const advisorConfigSchema = z.object({
       wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
       // Learning pass, what is written to the wiki without approval (docs/ADVISOR.md, «Auto-written»):
       //   off: nothing, all to /learn-pending; quoted: lessons/corrections without an entity whose evidence
-      //   quotes the person (today's gate); wiki: also entities and skill.suggest, with evidence from a
-      //   [user], [agent] or [tool] line, no directive flag and a daily cap. Old booleans: true = quoted, false = off.
+      //   quotes the person (today's gate); wiki: to the log only, also his preferences, every write with the judge's yes;
+      //   what only an agent vouches for and sensitive topics always wait. Old booleans: true = quoted, false = off.
       autoApply: z
         .preprocess((v) => (v === true ? "quoted" : v === false ? "off" : v), z.enum(["off", "quoted", "wiki"]))
         .default("quoted"),
