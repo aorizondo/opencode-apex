@@ -31,7 +31,7 @@ export interface EmbedClientOptions {
   readonly paths?: DaemonPaths
   /**
    * Finds or starts the daemon (tests replace it; default core/daemon-client.ts ensureDaemon). `spawn: false` only
-   * finds a running daemon: the recall query path never starts one.
+   * finds a running daemon: a recall query never starts one itself (the hook warms it in the background afterwards).
    */
   readonly ensure?: (options: { version: string; paths?: DaemonPaths; spawn: boolean }) => Promise<Pick<DaemonClient, "info"> | null>
   /** Injected for tests. Defaults to the global fetch. */
@@ -39,7 +39,7 @@ export interface EmbedClientOptions {
 }
 
 export interface EmbedCallOptions {
-  /** Start the daemon when it is not running (default true). The query path passes false. */
+  /** Start the daemon when it is not running (default true). A recall query passes false. */
   readonly spawn?: boolean
 }
 

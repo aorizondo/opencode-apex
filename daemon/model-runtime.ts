@@ -55,6 +55,14 @@ export class RuntimeNotAllowed extends Error {
   }
 }
 
+/** A `noFetch` caller found the runtime or the model missing or damaged on disk. */
+export class ModelNotInstalled extends Error {
+  constructor() {
+    super("local model is not installed, or its files are damaged")
+    this.name = "ModelNotInstalled"
+  }
+}
+
 /** Injection points, for tests: process spawn, fetch, timers, the model check and the worker. Production passes none. */
 export interface RuntimeIO {
   readonly spawn?: typeof spawn
@@ -236,7 +244,7 @@ export function runtimeStatus(base: string = stateDirectory()): RuntimeStatus {
     runtimeBytes,
     models: Object.values(MODELS).map((spec) => ({
       id: spec.id,
-      complete: spec.files.every((file) => sizeOf(join(modelsDirectory(base), spec.repo, file)) === spec.sums[file]!.size),
+      complete: sizesMatch(spec, base),
       bytes: treeBytes(join(modelsDirectory(base), spec.repo)),
       totalBytes: spec.files.reduce((sum, file) => sum + (spec.sums[file]?.size ?? 0), 0),
     })),
@@ -249,6 +257,10 @@ function assertAllowed(allowed: boolean): void {
 
 /** Size of a file, -1 when missing. */
 const sizeOf = (path: string): number => (existsSync(path) ? statSync(path).size : -1)
+
+/** Every file of the model is on disk with its pinned size (the sha256 is not read: see `verified`). */
+const sizesMatch = (spec: ModelSpec, base: string): boolean =>
+  spec.files.every((file) => sizeOf(join(modelsDirectory(base), spec.repo, file)) === spec.sums[file]!.size)
 
 /**
  * One flight per key: concurrent callers share the promise of the first one (an npm run, a model file). The entry is
@@ -376,6 +388,13 @@ async function verified(path: string, want: FileSum): Promise<boolean> {
   return sizeOf(path) === want.size && (await sha256File(path)) === want.sha256
 }
 
+/** Throws `ModelNotInstalled` unless every file of the model is verified. Reads only. */
+async function verifyModel(spec: ModelSpec, base: string): Promise<void> {
+  for (const file of spec.files) {
+    if (!(await verified(join(modelsDirectory(base), spec.repo, file), spec.sums[file]!).catch(() => false))) throw new ModelNotInstalled()
+  }
+}
+
 /** Streams the body to `path`, refusing a body larger than the pinned size. Returns the bytes written. */
 async function download(body: ReadableStream<Uint8Array>, path: string, size: number): Promise<number> {
   let bytes = 0
@@ -495,16 +514,24 @@ const embedders = new Map<string, Promise<Embedder>>()
 /**
  * The embedder of a model: built once per (state directory, model), behind one flight. Its inference runs in the
  * worker, one call at a time. Queries reuse it: a query never reloads the model.
+ *
+ * `noFetch`: only what is on disk. A missing or damaged runtime or model throws `ModelNotInstalled`; nothing is
+ * downloaded or deleted. Without it, missing and damaged model files are fetched.
  */
-export async function createEmbedder(id: string, allowed: boolean, base: string = stateDirectory(), io: RuntimeIO = {}): Promise<Embedder> {
+export async function createEmbedder(id: string, allowed: boolean, base: string = stateDirectory(), io: RuntimeIO = {}, noFetch = false): Promise<Embedder> {
   assertAllowed(allowed)
   const spec = modelSpec(id)
   if (spec.task !== "feature-extraction" || !spec.dim || !spec.prefix) throw new Error(`model "${id}" is not an embedding model`)
   const key = `${base}\u0000${id}`
+  if (noFetch) {
+    if (!installed(base) || !sizesMatch(spec, base)) throw new ModelNotInstalled()
+    // Checked before the shared flight below, so a caller that may fetch never joins one that fails for not fetching.
+    if (!embedders.has(key)) await singleFlight(`verify:${key}`, () => verifyModel(spec, base))
+  }
   const cached = embedders.get(key)
   if (cached) return cached
   const made = (async (): Promise<Embedder> => {
-    await (io.ensure ?? ((i, a, b) => ensureModel(i, a, b, io)))(id, allowed, base)
+    if (!noFetch) await (io.ensure ?? ((i, a, b) => ensureModel(i, a, b, io)))(id, allowed, base)
     const runner = io.runner ?? (await defaultRunner())
     const timeout = io.callTimeoutMs ?? CALL_TIMEOUT_MS
     return {
