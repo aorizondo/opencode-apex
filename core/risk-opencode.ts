@@ -189,27 +189,42 @@ export interface PageContext {
 /** Programs that send what they read to a socket: the request may be in another command of the pipe. */
 const RAW = /^(?:nc|ncat|netcat|nc\.\w+|socat|openssl\s(?:.*\s)?s_client)(?:\s|$)/s
 /** They print the whole environment, with nothing else: `set -e` and `declare -x A=1` print nothing. */
-const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export(?: -p)?$|^(?:declare|typeset)(?: -[px]+)?$|^set$/
+const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export(?: -p)?$|^(?:declare|typeset)(?: -[px]+)*$|^set$|^ps [a-zA-Z]*e[a-zA-Z]*(?:\s|$)/
 /** A process's environment file, where a shell started from OpenCode's server inherits its password: `/proc/self/environ`, `$p/environ`. */
-const ENVIRON = /(?:\/proc\/\S+|\$\{?\w+\}?)\/environ(?![\w/])/
+const ENVIRON = /(?:\/proc\/\S{1,200}?|\$\{?\w+\}?)\/environ(?![\w./-])/
 /** They read or copy the files they name. */
-const READS = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|rev|head|tail|[ef]?grep|rg|sed|[gm]?awk|sort|cut|fold|paste|base(?:32|64)|cp|dd|install|rsync|scp)\s/
+const READS = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|rev|head|tail|cut|fold|paste|sort|base(?:32|64)|cp|dd|install|rsync|scp|xargs)\s/
+/** So do these, and the first word after their options is what they look for or run, unless an option carries it. */
+const READS_WITH = /^(?:[ef]?grep|rg|sed|[gm]?awk)\s/
+const ITS_TEXT = /^(?!.*\s(?:-[ef][^\s]|--(?:regexp|file|expression)=))\S+(?: -\S*)* \S*/
 /** … or get it as their input: `tr '\0' '\n' < /proc/self/environ`. */
-const ENVIRON_INPUT = new RegExp(`(?<!<)<\\s*["']?${ENVIRON.source}`)
-/** Inline code that takes the whole environment: not one variable of it, and not a copy for a child (`env: process.env`, `{ ...process.env }`). */
-const CODE_ENV = /(?<!\.\.\.|\*\*|\benv["']?\s*[:=]\s*(?:dict\()?)(?:\b(?:process|Bun)\.env\b(?!\s*(?:\?\.|\.|\[))|\bos\.environb?\b(?!\s*(?:\[|\.(?:get|setdefault|pop|update)\b)))|%ENV\b|\bENV\.(?:to_h|each\w*|inspect|map|sort\w*)\b|\bgetenv\(\s*\)/
+const ENVIRON_INPUT = new RegExp(`(?<!<)<\\s*["']?(?:${ENVIRON.source})`)
+/** Inline code that takes the whole environment: not one variable of it, and not a copy for a child (`{ env: process.env }`, `{ ...process.env }`). */
+const CODE_ENV = /(?<!\.\.\.|\*\*|[,({]\s{0,40}env["']?\s?[:=]\s?(?:dict\()?)(?:\b(?:process|Bun)\.env\b(?!\s*(?:\?\.|\.|\[))|\bos\.environb?\b(?!\s*(?:\[|\.(?:get|setdefault|pop|update)\b)))|%ENV\b|\bENV\.(?:to_h|each\w*|inspect|map|sort\w*)\b|\b(?:p|pp|puts|print) ENV\b(?!\s*[[.])|\bgetenv\(\s*\)/
+/** … or prints a copy it makes on the spot. */
+const CODE_PRINTS_ENV = /\b(?:console\.\w+|print|stringify|dumps)\(\s?\{\s?(?:\.\.\.|\*\*)(?:process\.env|os\.environ)\b|\b(?:print|dict)\(environ\b(?!\s*(?:\[|\.get\b))/
+/** A copy kept in `env`, and the same `env` given to a child: `env = os.environ.copy()` … `run(cmd, env=env)`. */
+const KEEPS_ENV = /\benv\s?=\s?(?:dict\()?(?:os\.environ|process\.env)\b/g
+const HANDS_ENV = /\benv\s?[=:]\s?env\b|[,{]\s?env\s?[,}]/
+
+/** Does code written in the command itself take the whole environment, or read a process's file of it? */
+const codeTakesEnv = (command: string): boolean => {
+  const code = command.replaceAll(GAP, " ")
+  return CODE_ENV.test(HANDS_ENV.test(code) ? code.replace(KEEPS_ENV, "") : code) || CODE_PRINTS_ENV.test(code) || ENVIRON.test(code)
+}
 
 function shellRisk(commands: readonly string[], alone: boolean, passwordInEnv: boolean): string | undefined {
   if (opensServer(commands)) return OPENS
   const whole = commands.join("\n")
   for (const command of commands) {
     const forms = outboundForms(command)
-    if (passwordInEnv && ENVIRON_INPUT.test(command)) return OPENS
+    // Once per command, not per form: the text is the same, and a long one can hold thousands of forms.
+    if (passwordInEnv && (ENVIRON_INPUT.test(command) || (forms.some((form) => CODE.test(form)) && codeTakesEnv(command)))) return OPENS
     if (writesStore(command, whole)) return STORES
     for (const form of forms) {
       const label = cli(form)
       if (label) return label
-      if (passwordInEnv && (PRINTS_ENV.test(form) || (READS.test(form) && ENVIRON.test(form)) || (CODE.test(form) && (CODE_ENV.test(command) || ENVIRON.test(command))))) return OPENS
+      if (passwordInEnv && (PRINTS_ENV.test(form) || (READS.test(form) && ENVIRON.test(form)) || (READS_WITH.test(form) && ENVIRON.test(form.replace(ITS_TEXT, ""))))) return OPENS
       if (RAW.test(form) && namesRoute(whole)) return ACTS
       if (PRESSES.test(form.replaceAll(GAP, " ")) || (CODE.test(form) && PRESSES_CODE.test(command))) return KEYS
       if (sends(form, alone && !command.includes("<") && !command.includes("|")) && (namesRoute(form.replaceAll(GAP, " ")) || namesRoute(command))) return ACTS
