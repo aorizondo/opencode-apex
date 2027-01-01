@@ -3,6 +3,15 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.13] — 2027-01-01
+
+### Fixed
+
+- **Recall by meaning now works on a new machine.** With `advisor.learn.recall.embeddings.mode` on, apex asked you and downloaded the model, but never installed the runtime that runs it, so recall used keywords for ever. Now the first index update after your yes installs the runtime, downloads the model and builds the index, in the background: expect a few minutes; a slow connection may need an hour, and apex waits while bytes keep coming. It needs `npm` on the PATH. The same happens after `memory.embeddings.remove`, with the next new or changed wiki entry. A recall query still never installs or downloads anything. (#67)
+- **If that first run fails, the log says why**: npm was not found, failed (with its exit code) or timed out, or the model download got no answer, was refused (with the HTTP status) or did not match the pinned build. An install that was cut half-way no longer counts as done, the daemon no longer exits for idleness in the middle of one, and two updates at once do not embed the same entries twice. (#67)
+- **A daemon that cannot start is no longer launched on every prompt.** After a failed index update, or a failed check of whether the model is installed, apex waits 5 minutes before it tries again, as the warm-up already did, also if the wiki changes meanwhile. (#69)
+- **A damaged model file no longer costs up to 178 MiB of reading on every prompt.** Once found damaged, it is not read again until it changes. Recall uses keywords, and the next index update that has entries to embed downloads the file again. (#68)
+
 ## [2.5.12] — 2027-01-01
 
 ### Fixed

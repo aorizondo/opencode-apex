@@ -6,7 +6,7 @@
  * Run: bun test/wb-embed.test.ts
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import type { spawn } from "node:child_process"
@@ -35,7 +35,9 @@ import {
   RUNTIME_VERSION,
   STUBBED_PACKAGES,
   ensureModel,
+  fileHashes,
   installRuntime,
+  installed,
   pruneRuntime,
   runtimeDirectory,
   runtimeStatus,
@@ -45,7 +47,7 @@ import {
   type RuntimeIO,
 } from "../daemon/model-runtime.js"
 import { ModelWorkerClient, type Lane, type ModelJob } from "../daemon/model-worker.js"
-import { batchesOf, createEmbedRoute, embedIndexParses, entriesOf } from "../daemon/embed.js"
+import { batchesOf, createEmbedRoute, embedIndexParses, embedRequests, entriesOf } from "../daemon/embed.js"
 import { workbenchRoute } from "../daemon/routes.js"
 
 let passed = 0
@@ -181,8 +183,10 @@ console.log("daemon routes")
   const rm = ok(await post("update", { consent: true, model: MODEL, entries: dropped }))
   check("route: update removes ids that left the corpus", rm.removed === 2 && rm.indexed === 1 && rm.embedded === 0, JSON.stringify(rm))
 
-  const installed = ok(await post("install", { consent: true }))
-  check("route: install with consent runs the installer once", calls.install === installBefore + 1 && installed.runtime !== undefined)
+  // The updates above ran the (fake) installer too: the runtime is missing in this state directory.
+  const installsSoFar = calls.install
+  const installReply = ok(await post("install", { consent: true }))
+  check("route: install with consent runs the installer once", calls.install === installsSoFar + 1 && installReply.runtime !== undefined)
   const removed = ok(await post("remove", {}))
   check("route: remove answers removed", removed.removed === true)
   const empty = ok(await post("query", { consent: true, model: MODEL, query: "anything", entries: [] }))
@@ -404,7 +408,7 @@ console.log("runtime install: shipped lockfile, npm ci, stripped env")
   } catch (err) {
     failure = (err as Error).message
   }
-  check("install: a failed npm ci is an error", failure === "runtime install failed (exit 1)", failure)
+  check("install: a failed npm ci is an error", failure === "local model runtime not installed: npm failed (exit 1)", failure)
 
   const shared: { cmd: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = []
   const sharedRoot = mkdtempSync(join(tmpdir(), "wb-embed-install-shared-"))
@@ -430,7 +434,7 @@ console.log("model files: pinned sums, refused on mismatch, timeout, races")
   } catch (err) {
     refusal = (err as Error).message
   }
-  check("sha: a file with the right size and a wrong sha256 is refused", refusal.includes("refused") && sameSize.n === 1, refusal)
+  check("sha: a file with the right size and a wrong sha256 is refused", refusal.includes("size or sha256 differ") && sameSize.n === 1, refusal)
   check("sha: the refused file is not kept", !existsSync(modelFile(sameSizeRoot, e5, "config.json")))
   check("sha: no temp file is left behind", tempFiles(join(runtimeDirectory(sameSizeRoot), "models", e5.repo)).length === 0)
 
@@ -441,7 +445,7 @@ console.log("model files: pinned sums, refused on mismatch, timeout, races")
   } catch (err) {
     tooBig = (err as Error).message
   }
-  check("size: a body larger than the pinned size is refused at the cap", tooBig.includes("larger than the pinned size"), tooBig)
+  check("size: a body larger than the pinned size is refused at the cap", tooBig.includes("size or sha256 differ"), tooBig)
   check("size: the oversized temp file is removed", tempFiles(join(runtimeDirectory(bigRoot), "models", e5.repo)).length === 0 && !existsSync(modelFile(bigRoot, e5, "config.json")))
 
   let shortBody = ""
@@ -450,7 +454,7 @@ console.log("model files: pinned sums, refused on mismatch, timeout, races")
   } catch (err) {
     shortBody = (err as Error).message
   }
-  check("size: a body smaller than the pinned size is refused", shortBody.includes("refused"), shortBody)
+  check("size: a body smaller than the pinned size is refused", shortBody.includes("size or sha256 differ"), shortBody)
 
   const wrongRoot = mkdtempSync(join(tmpdir(), "wb-embed-wrong-"))
   mkdirSync(join(runtimeDirectory(wrongRoot), "models", e5.repo), { recursive: true })
@@ -475,11 +479,11 @@ console.log("model files: pinned sums, refused on mismatch, timeout, races")
   const started = performance.now()
   let timedOut = ""
   try {
-    await ensureModel(MODEL, true, stallRoot, { fetch: stall, fileTimeoutMs: 100 })
+    await ensureModel(MODEL, true, stallRoot, { fetch: stall, stallTimeoutMs: 100 })
   } catch (err) {
     timedOut = (err as Error).name
   }
-  check("timeout: a stalled download fails at the per-file timeout", timedOut !== "" && performance.now() - started < 5000, timedOut)
+  check("timeout: a stalled download fails at the stall limit", timedOut === "ModelDownloadFailed" && performance.now() - started < 5000, timedOut)
   check("timeout: no partial file is kept", tempFiles(join(runtimeDirectory(stallRoot), "models", e5.repo)).length === 0 && !existsSync(modelFile(stallRoot, e5, "config.json")))
 
   const raceRoot = mkdtempSync(join(tmpdir(), "wb-embed-race-"))
@@ -558,24 +562,26 @@ export async function pipeline(task) {
   return loads
 }
 
+// A small stand-in for a real model, so right and wrong hashes are cheap to write. Added to MODELS by the blocks that use it.
+const TEST_FILES = { "config.json": "config", "onnx/model.onnx": "weights" }
+const testSpec = {
+  ...MODELS[MODEL]!,
+  id: "test-model",
+  repo: "apex-test/model",
+  files: Object.keys(TEST_FILES),
+  sums: Object.fromEntries(Object.entries(TEST_FILES).map(([name, text]) => [name, { size: text.length, sha256: createHash("sha256").update(text).digest("hex") }])),
+}
+
 console.log("noFetch query: only what is on disk, never a download or a delete")
 {
-  // A small stand-in for a real model, so right and wrong hashes are cheap to write. Removed from MODELS below.
-  const good = { "config.json": "config", "onnx/model.onnx": "weights" }
-  const sha = (text: string) => createHash("sha256").update(text).digest("hex")
-  const spec = {
-    ...MODELS[MODEL]!,
-    id: "test-model",
-    repo: "apex-test/model",
-    files: Object.keys(good),
-    sums: Object.fromEntries(Object.entries(good).map(([name, text]) => [name, { size: text.length, sha256: sha(text) }])),
-  }
+  const good = TEST_FILES
+  const spec = testSpec
   const models = MODELS as Record<string, (typeof MODELS)[string]>
   models[spec.id] = spec
   /** A state with an index of the corpus and the given files; the runtime is there unless `runtime` is false. */
   const rig = async (files: Record<string, string>, runtime = true) => {
     const root = mkdtempSync(join(tmpdir(), "wb-embed-nofetch-"))
-    await createEmbedRoute({ base: root, embedder: fakeEmbedder })("POST", "/workbench/embed/update", { consent: true, model: spec.id, entries: corpus })
+    await createEmbedRoute({ base: root, embedder: fakeEmbedder, install: fakeInstall })("POST", "/workbench/embed/update", { consent: true, model: spec.id, entries: corpus })
     if (runtime) writeFakeRuntime(root)
     for (const [name, text] of Object.entries(files)) {
       mkdirSync(join(modelFile(root, spec, name), ".."), { recursive: true })
@@ -594,7 +600,7 @@ console.log("noFetch query: only what is on disk, never a download or a delete")
   const noFile = await missing.query({ noFetch: true })
   check("noFetch: a missing model file answers not-installed, nothing fetched", noFile.code === "not-installed" && missing.fetched.n === 0, JSON.stringify(noFile))
   const noFileFetch = await missing.query({})
-  check("without noFetch: a missing model file is still fetched", missing.fetched.n === 1 && noFileFetch.code === "failed", JSON.stringify(noFileFetch))
+  check("without noFetch: a missing model file is still fetched", missing.fetched.n === 1 && noFileFetch.code === "download-failed", JSON.stringify(noFileFetch))
 
   // Same size, other bytes: `status` calls it complete, the sha256 does not match.
   const damaged = await rig({ "config.json": "config", "onnx/model.onnx": "WEIGHTS" })
@@ -604,7 +610,7 @@ console.log("noFetch query: only what is on disk, never a download or a delete")
   check("noFetch: a right-size, wrong-hash file answers not-installed, nothing fetched or deleted", complete === true && badHash.code === "not-installed" && damaged.fetched.n === 0 && damaged.has("onnx/model.onnx"), JSON.stringify(badHash))
   // A noFetch query still verifying must not make a caller that may fetch fail with it.
   const [, both] = await Promise.all([damaged.query({ noFetch: true }), damaged.query({})])
-  check("without noFetch: the damaged file is still deleted and fetched, also next to a noFetch query", damaged.fetched.n === 1 && !damaged.has("onnx/model.onnx") && both.code === "failed", JSON.stringify(both))
+  check("without noFetch: the damaged file is still deleted and fetched, also next to a noFetch query", damaged.fetched.n === 1 && !damaged.has("onnx/model.onnx") && both.code === "download-failed", JSON.stringify(both))
 
   const bare = await rig(good, false)
   const noRuntime = await bare.query({ noFetch: true })
@@ -616,11 +622,338 @@ console.log("noFetch query: only what is on disk, never a download or a delete")
 
   const updating = await rig({})
   const added = await updating.ask("update", { noFetch: true, entries: [...corpus, { id: "d", text: "new" }] })
-  check("update ignores noFetch: it still fetches", updating.fetched.n === 1 && added.code === "failed", JSON.stringify(added))
+  check("update ignores noFetch: it still fetches", updating.fetched.n === 1 && added.code === "download-failed", JSON.stringify(added))
 
   delete models[spec.id]
   for (const r of [missing, damaged, bare, whole, updating]) rmSync(r.root, { recursive: true, force: true })
 }
+
+console.log("first run: an update installs the runtime, then the model")
+/** An npm that runs `act` instead of installing. Killing it ends it, as SIGKILL does. Nothing waits for a clock. */
+const fakeNpm = (act: (child: EventEmitter, root: string) => void, runs: { n: number }, root: string): typeof spawn =>
+  (() => {
+    runs.n++
+    const child = new EventEmitter() as EventEmitter & { kill: () => void }
+    child.kill = () => void child.emit("exit", null, "SIGKILL")
+    queueMicrotask(() => act(child, root))
+    return child
+  }) as unknown as typeof spawn
+/** A state directory with the real installer and embedder of the daemon, a fake npm, a fake hub and a fake worker. */
+const firstRun = (npm: (child: EventEmitter, root: string) => void = goodNpm, io: Partial<RuntimeIO> = {}) => {
+  const root = mkdtempSync(join(tmpdir(), "wb-embed-first-"))
+  const runs = { n: 0 }
+  const steps: string[] = []
+  const hub = (async (input: unknown) => {
+    const name = String(input).split("/resolve/main/")[1]!
+    steps.push(name)
+    return new Response(TEST_FILES[name as keyof typeof TEST_FILES])
+  }) as unknown as typeof fetch
+  const runner = fakeRunner()
+  const act = { npm }
+  const all: RuntimeIO = { runner, fetch: hub, spawn: fakeNpm((child, at) => (steps.push("npm"), act.npm(child, at)), runs, root), ...io }
+  const routed = createEmbedRoute({
+    base: root,
+    install: (allowed, at) => installRuntime(allowed, at, all),
+    embedder: (id, allowed, at, noFetch) => createEmbedder(id, allowed, at, all, noFetch),
+  })
+  const ask = async (path: string, body: Record<string, unknown> = {}) => ok(await routed("POST", `/workbench/embed/${path}`, { consent: true, model: testSpec.id, ...body }))
+  return {
+    root,
+    runs,
+    steps,
+    runner,
+    act,
+    io: all,
+    ask,
+    update: (entries: unknown = corpus) => ask("update", { entries }),
+    query: (flag: Record<string, unknown> = {}) => ask("query", { query: "docker", limit: 3, entries: hashed(corpus), ...flag }),
+    modelComplete: () => runtimeStatus(root).models.find((m) => m.id === testSpec.id)!.complete,
+    marker: join(runtimeDirectory(root), ".installing"),
+  }
+}
+function goodNpm(child: EventEmitter, root: string): void {
+  writeFakeRuntime(root)
+  child.emit("exit", 0, null)
+}
+const exitNpm = (code: number) => (child: EventEmitter) => void child.emit("exit", code, null)
+;(MODELS as Record<string, (typeof MODELS)[string]>)[testSpec.id] = testSpec
+{
+  const first = firstRun()
+  const refused = await first.ask("update", { consent: false, entries: corpus })
+  check("first run: without consent nothing is installed", refused.code === "no-consent" && first.steps.length === 0)
+  await first.query()
+  await first.query({ noFetch: true })
+  check("first run: a query with no index installs nothing", first.runs.n === 0)
+  const nothing = await first.update([])
+  check("first run: an update with nothing to embed installs nothing", nothing.embedded === 0 && first.steps.length === 0, JSON.stringify(nothing))
+
+  const done = await first.update()
+  check("first run: one update installs the runtime, then the model", first.steps.join() === "npm,config.json,onnx/model.onnx", first.steps.join())
+  check("first run: the index is ready, runtime and model are installed", done.indexed === 3 && done.stale === 0 && installed(first.root) && first.modelComplete(), JSON.stringify(done))
+  const ranked = await first.query({ noFetch: true })
+  check("first run: a recall query ranks", ranked.ids?.[0] === "a", JSON.stringify(ranked))
+  await first.update([...corpus, { id: "d", text: "one more" }])
+  check("first run: a later update installs and fetches nothing", first.steps.length === 3, first.steps.join())
+
+  await first.ask("remove")
+  const gone = await first.query({ noFetch: true })
+  await first.query()
+  check("removed: queries, with and without noFetch, do not install the runtime", gone.code === "not-installed" && first.runs.n === 1 && !installed(first.root), JSON.stringify(gone))
+  await first.ask("remove")
+  first.steps.length = 0
+  const again = await first.update([...corpus, { id: "e", text: "after the removal" }])
+  check("removed: the next update installs the runtime and downloads the model again", again.stale === 0 && first.steps.join() === "npm,config.json,onnx/model.onnx" && installed(first.root) && first.modelComplete(), first.steps.join())
+
+  // Failures: each says which case it was, in fixed text.
+  const cases: [string, (child: EventEmitter, root: string) => void, string][] = [
+    ["npm not found", (child) => void child.emit("error", Object.assign(new Error("spawn /secret/npm ENOENT"), { code: "ENOENT" })), "local model runtime not installed: npm was not found on the daemon's PATH"],
+    ["npm failed", exitNpm(7), "local model runtime not installed: npm failed (exit 7)"],
+    // This npm never ends by itself: only the installer's own timeout does.
+    ["npm timed out", () => {}, "local model runtime not installed: npm timed out"],
+  ]
+  for (const [name, npm, text] of cases) {
+    const bad = firstRun(npm, { installTimeoutMs: 1 })
+    const reply = await bad.update()
+    check(`install failure: ${name}`, reply.code === "install-failed" && reply.error === text && bad.steps.join() === "npm", JSON.stringify(reply))
+    bad.act.npm = goodNpm
+    const retried = await bad.update()
+    check(`install failure: ${name}, the next update tries again and works`, retried.indexed === 3 && bad.runs.n === 2, JSON.stringify(retried))
+    rmSync(bad.root, { recursive: true, force: true })
+  }
+  rmSync(first.root, { recursive: true, force: true })
+}
+
+console.log("slow and failed downloads: a limit on silence, not on the total")
+{
+  // One file of 40 bytes: a byte every 50 s takes longer than the 30 minutes a file had in all.
+  const text = "x".repeat(40)
+  const slowSpec = { ...testSpec, id: "test-slow", files: ["weights.bin"], sums: { "weights.bin": { size: text.length, sha256: createHash("sha256").update(text).digest("hex") } } }
+  const models = MODELS as Record<string, (typeof MODELS)[string]>
+  models[slowSpec.id] = slowSpec
+  // A clock moved by hand, so no limit depends on the speed of the machine.
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout, signal: AbortSignal.timeout }
+  const timers = new Map<number, { at: number; run: () => void }>()
+  let time = 0
+  let ids = 0
+  const advance = (ms: number) => {
+    time += ms
+    for (const [id, timer] of [...timers]) if (timer.at <= time && timers.delete(id)) timer.run()
+  }
+  globalThis.setTimeout = ((run: () => void, ms = 0) => (timers.set(++ids, { at: time + ms, run }), ids)) as unknown as typeof setTimeout
+  globalThis.clearTimeout = ((id: number) => void timers.delete(id)) as unknown as typeof clearTimeout
+  AbortSignal.timeout = (ms) => {
+    const controller = new AbortController()
+    globalThis.setTimeout(() => controller.abort(), ms)
+    return controller.signal
+  }
+  let signal: AbortSignal | undefined
+  /** A hub whose answer is `make`; like the real fetch, an abort fails what is pending. */
+  const rig = (make: (aborted: Promise<never>) => Promise<Response>) => {
+    const fetchIt = (async (_input: unknown, init: RequestInit) => {
+      signal = init.signal!
+      const aborted = new Promise<never>((_, reject) => signal!.addEventListener("abort", () => reject(new Error("aborted"))))
+      aborted.catch(() => undefined)
+      return make(aborted)
+    }) as unknown as typeof fetch
+    const r = firstRun(goodNpm, { fetch: fetchIt })
+    const target = modelFile(r.root, slowSpec, "weights.bin")
+    return { ...r, go: () => r.ask("update", { model: slowSpec.id, entries: corpus }), clean: () => !existsSync(target) && tempFiles(join(target, "..")).length === 0, target }
+  }
+  /** A body that gives one byte per read, each after 50 s, and hangs after `bytes` of them. */
+  const drip = (bytes: number, aborted: Promise<never>, hung = () => {}) => {
+    let sent = 0
+    return new Response(
+      new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            await null
+            if (signal!.aborted) return aborted
+            if (sent === text.length) return controller.close()
+            if (sent === bytes) return hung(), aborted
+            advance(50_000)
+            sent++
+            controller.enqueue(new Uint8Array([120]))
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    )
+  }
+  const roots: string[] = []
+  const SILENT = "local model not downloaded: no answer from the server, or the download stalled or was cut"
+
+  const slow = rig(async (aborted) => drip(text.length, aborted))
+  const done = await slow.go()
+  check("slow: a download that keeps moving for more than 30 minutes completes", done.indexed === 3 && time > 30 * 60_000 && readFileSync(slow.target, "utf8") === text, JSON.stringify({ done, time }))
+  check("slow: no timer and no .part file is left", timers.size === 0 && tempFiles(join(slow.target, "..")).length === 0, `${timers.size} timers`)
+  roots.push(slow.root)
+
+  const silent: [string, (aborted: Promise<never>, hung: () => void) => Promise<Response>][] = [
+    ["a body that stops", async (aborted, hung) => drip(5, aborted, hung)],
+    ["a server that never answers", (aborted, hung) => (hung(), aborted)],
+  ]
+  for (const [name, make] of silent) {
+    let hung = () => {}
+    const hanging = new Promise<void>((resolve) => (hung = resolve))
+    const r = rig((aborted) => make(aborted, hung))
+    const reply = r.go()
+    await hanging
+    advance(59_999)
+    const before = timers.size
+    advance(1)
+    const after = timers.size
+    // Only without the limit is there something left to end.
+    advance(24 * 3_600_000)
+    const body = await reply
+    check(`silent: ${name} is cut after 60 s`, before === 1 && after === 0 && signal!.aborted, `${before} then ${after} timers`)
+    check(`silent: ${name} answers download-failed and leaves no file`, body.code === "download-failed" && body.error === SILENT && r.clean(), JSON.stringify(body))
+    roots.push(r.root)
+  }
+
+  const reasons: [string, () => Promise<Response>, string][] = [
+    ["refused", async () => new Response("busy", { status: 503 }), "local model not downloaded: refused by the server (HTTP 503)"],
+    ["wrong content", async () => new Response("y".repeat(40)), "local model not downloaded: its size or sha256 differ from the pinned build"],
+    ["too large", async () => new Response("x".repeat(41)), "local model not downloaded: its size or sha256 differ from the pinned build"],
+    ["connection lost", async () => Promise.reject(new Error("connect ECONNREFUSED https://secret.example/x")), SILENT],
+  ]
+  for (const [name, make, error] of reasons) {
+    const r = rig(make)
+    const body = await r.go()
+    check(`download failure: ${name}`, body.code === "download-failed" && body.error === error && r.clean() && timers.size === 0, JSON.stringify(body))
+    roots.push(r.root)
+  }
+  globalThis.setTimeout = real.set
+  globalThis.clearTimeout = real.clear
+  AbortSignal.timeout = real.signal
+  delete models[slowSpec.id]
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true })
+}
+
+console.log("interrupted install: not installed until npm finished")
+{
+  const during: boolean[] = []
+  const cut = firstRun((child, root) => {
+    writeFakeRuntime(root)
+    // npm links a command before its target is there.
+    symlinkSync("nowhere", join(runtimeDirectory(root), "node_modules", "dangling"))
+    during.push(installed(root), runtimeStatus(root).installed)
+    child.emit("exit", null, "SIGTERM")
+  })
+  const failure = await cut.update()
+  check("interrupted: the package on disk does not count while npm runs, and status can be read", during.join() === "false,false", during.join())
+  check("interrupted: nor after npm was cut", failure.error === "local model runtime not installed: npm failed (exit SIGTERM)" && !installed(cut.root) && existsSync(cut.marker), JSON.stringify(failure))
+  cut.act.npm = (child) => void child.emit("exit", 0, null)
+  await cut.update()
+  check("interrupted: the next update runs npm again, and then it counts", cut.runs.n === 2 && installed(cut.root) && !existsSync(cut.marker))
+
+  const old = firstRun()
+  writeFakeRuntime(old.root)
+  const kept = await old.update()
+  check("an install of an older version (no marker) stays valid", installed(old.root) && old.runs.n === 0 && kept.indexed === 3, JSON.stringify(kept))
+
+  const removed = firstRun((child, root) => {
+    rmSync(runtimeDirectory(root), { recursive: true })
+    goodNpm(child, root)
+  })
+  const reply = await removed.update()
+  check("removed during the install: it does not count as installed", reply.code === "install-failed" && !installed(removed.root) && !existsSync(runtimeDirectory(removed.root)), JSON.stringify(reply))
+  for (const r of [cut, old, removed]) rmSync(r.root, { recursive: true, force: true })
+}
+
+console.log("updates: one at a time per index")
+{
+  const uRoot = mkdtempSync(join(tmpdir(), "wb-embed-turns-"))
+  const embedded: string[] = []
+  let opened = 0
+  let open = () => {}
+  const held = new Promise<void>((resolve) => (open = resolve))
+  let reached = () => {}
+  const waiting = new Promise<void>((resolve) => (reached = resolve))
+  let broken = false
+  let meanwhile = () => {}
+  const uRoute = createEmbedRoute({
+    base: uRoot,
+    install: fakeInstall,
+    embedder: async (id) => {
+      if (id === MODEL) {
+        opened++
+        reached()
+        await held
+        meanwhile()
+        if (broken) throw new Error("embedder failed")
+      }
+      return { model: id, dim: DIM, embed: async (texts) => (embedded.push(...texts), texts.map(fakeVector)) }
+    },
+  })
+  const send = async (model: string, entries: unknown) => ok(await uRoute("POST", "/workbench/embed/update", { consent: true, model, entries }))
+  const idle = embedRequests()
+  const both = [send(MODEL, corpus), send(MODEL, corpus)]
+  await waiting
+  check("idle exit: requests being served are counted", embedRequests() === idle + 2, String(embedRequests()))
+  const other = await send(testSpec.id, [corpus[0]])
+  check("updates: another index does not wait", other.indexed === 1)
+  embedded.length = 0
+  open()
+  const [one, two] = await Promise.all(both)
+  check("updates: a retry sent meanwhile embeds nothing again", one!.embedded === 3 && two!.embedded === 0 && two!.indexed === 3 && embedded.length === 3 && opened === 1, JSON.stringify({ one, two, embedded: embedded.length }))
+
+  broken = true
+  const [bad, good] = [send(MODEL, [corpus[0], { id: "x", text: "first" }]), send(MODEL, [corpus[0]])]
+  check("updates: a failed one does not block the next", (await bad).code === "failed" && (await good).indexed === 1)
+  check("idle exit: nothing is counted once the replies are out, failed or not", embedRequests() === idle, String(embedRequests()))
+
+  // The index changed while the embedder got ready: only what is still missing is embedded.
+  broken = false
+  embedded.length = 0
+  const indexFile = join(uRoot, "apex", "embed", `${MODEL}.json`)
+  meanwhile = () => saveEmbedIndex(indexFile, withVectors(loadEmbedIndex(indexFile, MODEL, DIM), [{ id: "b", hash: textHash(corpus[1]!.text), vector: fakeVector("kept") }]))
+  const late = await send(MODEL, corpus)
+  check("updates: planned from the index as it is when the embedder is ready", late.embedded === 1 && embedded.join() === corpus[2]!.text && late.indexed === 3, JSON.stringify(late))
+  rmSync(uRoot, { recursive: true, force: true })
+
+  // The daemon has no in-process harness: its use of the count is pinned by source.
+  const main = readFileSync(new URL("../daemon/main.ts", import.meta.url), "utf8")
+  const empty = main.slice(main.indexOf("const empty ="), main.indexOf("idleSince = empty"))
+  check("idle exit: the daemon's sweep keeps it alive while embed requests are served", empty.includes("embedRequests() === 0 &&"))
+}
+
+console.log("damaged model: hashed once")
+{
+  const sick = firstRun()
+  await sick.update()
+  // Another embedder, as after a restart of the daemon: the one above is kept per state directory.
+  const copy = firstRun()
+  cpSync(join(sick.root, "apex"), join(copy.root, "apex"), { recursive: true })
+  const model = modelFile(copy.root, testSpec, "onnx/model.onnx")
+  writeFileSync(model, "WEIGHTS")
+  utimesSync(model, 1000, 1000)
+  const count = async (body: () => Promise<unknown>) => {
+    const before = fileHashes.count
+    await body()
+    return fileHashes.count - before
+  }
+  let reply: Record<string, any> = {}
+  const ask = async () => void (reply = await copy.query({ noFetch: true }))
+  check("damaged: the first query hashes the model and answers not-installed", (await count(ask)) === 2 && reply.code === "not-installed", JSON.stringify(reply))
+  check("damaged: the second answers the same without hashing", (await count(ask)) === 0 && reply.code === "not-installed" && copy.steps.length === 0, JSON.stringify(reply))
+  utimesSync(model, 2000, 2000)
+  check("damaged: a file with another mtime is hashed again", (await count(ask)) === 2 && reply.code === "not-installed", JSON.stringify(reply))
+  writeFileSync(model, TEST_FILES["onnx/model.onnx"])
+  utimesSync(model, 3000, 3000)
+  check("damaged: after the file is replaced by hand, the next query verifies it and ranks", (await count(ask)) === 2 && reply.ids?.[0] === "a", JSON.stringify(reply))
+  check("good model: a second query does not hash it again", (await count(ask)) === 0 && reply.ids?.[0] === "a", JSON.stringify(reply))
+
+  const fixed = firstRun()
+  cpSync(join(sick.root, "apex"), join(fixed.root, "apex"), { recursive: true })
+  writeFileSync(modelFile(fixed.root, testSpec, "onnx/model.onnx"), "WEIGHTS")
+  await fixed.query({ noFetch: true })
+  const updated = await fixed.update([...corpus, { id: "d", text: "new" }])
+  check("damaged: an index update still fetches the file again", updated.indexed === 4 && fixed.steps.join() === "onnx/model.onnx" && fixed.runs.n === 0, JSON.stringify({ updated, steps: fixed.steps }))
+  const after = await fixed.query({ noFetch: true })
+  check("damaged: and then a query ranks", after.ids?.[0] === "a", JSON.stringify(after))
+  for (const r of [sick, copy, fixed]) rmSync(r.root, { recursive: true, force: true })
+}
+delete (MODELS as Record<string, (typeof MODELS)[string]>)[testSpec.id]
 
 console.log("worker: real worker, fake runtime")
 {
@@ -706,6 +1039,7 @@ console.log("reindex: a recall query runs between batches (real client, fake wor
   }
   const sRoute = createEmbedRoute({
     base: sRoot,
+    install: fakeInstall,
     embedder: (id, allowed) => createEmbedder(id, allowed, sRoot, { ensure: async () => 0, runner, callTimeoutMs: 20_000 }),
   })
   const entries = Array.from({ length: 80 }, (_, i) => ({ id: `e${i}`, text: `entry ${i} ${"x".repeat(i % 7)}` }))

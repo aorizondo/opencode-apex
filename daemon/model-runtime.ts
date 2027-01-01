@@ -22,11 +22,9 @@
 
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { Readable, Transform } from "node:stream"
-import { readdir, stat } from "node:fs/promises"
-import { pipeline } from "node:stream/promises"
+import { open, readdir, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { stateDirectory } from "../core/server-endpoint.js"
 import type { Lane, ModelJob } from "./model-worker.js"
@@ -40,8 +38,8 @@ export const RUNTIME_VERSION = "3.8.1"
 /** The lockfile shipped with the package: `npm ci` installs exactly these packages, with their integrity hashes. */
 export const RUNTIME_LOCK = fileURLToPath(new URL("./runtime-lock.json", import.meta.url))
 const INSTALL_TIMEOUT_MS = 15 * 60_000
-/** One model file: a slow metered link still gets 30 minutes for the largest file (about 120 MB). */
-const FILE_TIMEOUT_MS = 30 * 60_000
+/** A model download is given up when nothing arrives for this long. No total limit: a slow link may need an hour for the largest file. */
+const STALL_TIMEOUT_MS = 60_000
 /** One worker call: a query or one clip. The first call also loads the pipeline (WASM). */
 const CALL_TIMEOUT_MS = 120_000
 const HUB = "https://huggingface.co"
@@ -63,6 +61,23 @@ export class ModelNotInstalled extends Error {
   }
 }
 
+/** The runtime install failed. Fixed text that says which case it was: no npm output and no paths. */
+export class RuntimeInstallFailed extends Error {
+  constructor(reason: string) {
+    super(`local model runtime not installed: ${reason}`)
+    this.name = "RuntimeInstallFailed"
+  }
+}
+
+/** A model file could not be downloaded. Fixed text that says which case it was: no URL and no paths. */
+export class ModelDownloadFailed extends Error {
+  constructor(reason: string) {
+    super(`local model not downloaded: ${reason}`)
+    this.name = "ModelDownloadFailed"
+  }
+}
+const WRONG_BUILD = "its size or sha256 differ from the pinned build"
+
 /** Injection points, for tests: process spawn, fetch, timers, the model check and the worker. Production passes none. */
 export interface RuntimeIO {
   readonly spawn?: typeof spawn
@@ -70,7 +85,7 @@ export interface RuntimeIO {
   /** Env the install is run with, filtered by `installEnv` (default: this process's). */
   readonly env?: NodeJS.ProcessEnv
   readonly installTimeoutMs?: number
-  readonly fileTimeoutMs?: number
+  readonly stallTimeoutMs?: number
   readonly callTimeoutMs?: number
   /** Replaces `ensureModel` inside `createEmbedder`. */
   readonly ensure?: (id: string, allowed: boolean, base: string) => Promise<unknown>
@@ -158,15 +173,23 @@ export function modelSpec(id: string): ModelSpec {
 export const runtimeDirectory = (base: string = stateDirectory()): string => join(base, "apex", "runtime")
 const modelsDirectory = (base: string): string => join(runtimeDirectory(base), "models")
 const packageDirectory = (base: string): string => join(runtimeDirectory(base), "node_modules", ...RUNTIME_PACKAGE.split("/"))
-const installed = (base: string): boolean => existsSync(join(packageDirectory(base), "package.json"))
+/** There while an install runs, and after one that was cut. Installs made before 2.5.13 have none: no marker means whole. */
+const installMarker = (base: string): string => join(runtimeDirectory(base), ".installing")
+export const installed = (base: string): boolean => existsSync(join(packageDirectory(base), "package.json")) && !existsSync(installMarker(base))
 
 /** Bytes of every file under `dir` (0 when missing). */
 export function treeBytes(dir: string): number {
-  if (!existsSync(dir)) return 0
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
   let total = 0
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of entries) {
     const path = join(dir, entry.name)
-    total += entry.isDirectory() ? treeBytes(path) : statSync(path).size
+    // A file npm moved or has not linked yet, in the middle of an install, counts as 0.
+    total += entry.isDirectory() ? treeBytes(path) : (statSync(path, { throwIfNoEntry: false })?.size ?? 0)
   }
   return total
 }
@@ -333,10 +356,36 @@ export function pruneRuntime(base: string = stateDirectory()): number {
   return removed
 }
 
+/** Runs `npm ci` in `dir`. Resolves to undefined, or to the failure. */
+function runNpm(dir: string, io: RuntimeIO): Promise<RuntimeInstallFailed | undefined> {
+  return new Promise((resolve) => {
+    const child = (io.spawn ?? spawn)("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], {
+      cwd: dir,
+      stdio: "ignore",
+      env: installEnv(io.env ?? process.env),
+    })
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill("SIGKILL")
+    }, io.installTimeoutMs ?? INSTALL_TIMEOUT_MS)
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer)
+      resolve(new RuntimeInstallFailed(err.code === "ENOENT" ? "npm was not found on the daemon's PATH" : "npm could not be started"))
+    })
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer)
+      if (timedOut) resolve(new RuntimeInstallFailed("npm timed out"))
+      else resolve(code === 0 ? undefined : new RuntimeInstallFailed(`npm failed (exit ${code ?? signal})`))
+    })
+  })
+}
+
 /**
  * Installs the pinned runtime with `npm ci --ignore-scripts` from the shipped lockfile (no install scripts, no
  * onnxruntime GPU download, no stubbed package, no resolution of versions the lockfile does not name). Idempotent;
- * concurrent calls share one npm run.
+ * concurrent calls share one npm run. A marker file stands from before npm starts until the install is whole, so one
+ * that was cut (a killed daemon, a failed npm) does not count as installed and the next call runs npm again.
  */
 export async function installRuntime(allowed: boolean, base: string = stateDirectory(), io: RuntimeIO = {}): Promise<RuntimeStatus> {
   assertAllowed(allowed)
@@ -350,34 +399,33 @@ export async function installRuntime(allowed: boolean, base: string = stateDirec
       return runtimeStatus(base)
     }
     const dir = runtimeDirectory(base)
+    const marker = installMarker(base)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(marker, "")
     writeRuntimeManifest(base)
     copyFileSync(RUNTIME_LOCK, join(dir, "package-lock.json"))
-    const run = io.spawn ?? spawn
-    await new Promise<void>((resolve, reject) => {
-      const child = run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], {
-        cwd: dir,
-        stdio: "ignore",
-        env: installEnv(io.env ?? process.env),
-      })
-      const timer = setTimeout(() => child.kill("SIGKILL"), io.installTimeoutMs ?? INSTALL_TIMEOUT_MS)
-      child.on("error", (err) => {
-        clearTimeout(timer)
-        reject(err)
-      })
-      child.on("exit", (code) => {
-        clearTimeout(timer)
-        if (code === 0) resolve()
-        else reject(new Error(`runtime install failed (exit ${code})`))
-      })
-    })
+    const failure = await runNpm(dir, io)
+    // `remove` ran meanwhile and took the marker: what npm wrote after it is not a whole install, and nobody wants it.
+    if (!existsSync(marker)) {
+      removeRuntime(base)
+      throw new RuntimeInstallFailed("it was removed during the install")
+    }
+    if (failure) throw failure
     pruneRuntime(base)
+    rmSync(marker, { force: true })
+    // An embedder made before belongs to a runtime that is gone, and so may its model files: the next one checks them.
+    for (const key of embedders.keys()) if (key.startsWith(`${base}\u0000`)) embedders.delete(key)
     forgetRuntimeSizes(base)
     await warmRuntimeSizes(base)
     return runtimeStatus(base)
   })
 }
 
+/** How many files were hashed (tests check with it that a known result is not computed again). */
+export const fileHashes = { count: 0 }
+
 async function sha256File(path: string): Promise<string> {
+  fileHashes.count++
   const hash = createHash("sha256")
   for await (const chunk of createReadStream(path)) hash.update(chunk)
   return hash.digest("hex")
@@ -388,24 +436,61 @@ async function verified(path: string, want: FileSum): Promise<boolean> {
   return sizeOf(path) === want.size && (await sha256File(path)) === want.sha256
 }
 
-/** Throws `ModelNotInstalled` unless every file of the model is verified. Reads only. */
-async function verifyModel(spec: ModelSpec, base: string): Promise<void> {
+/** Models whose files failed the check, by embedder key, with the files' stamp (`modelStamp`) at that time. */
+const damaged = new Map<string, string>()
+/** Size and mtime of every file of the model: unchanged means the same content. */
+const modelStamp = (spec: ModelSpec, base: string): string =>
+  spec.files
+    .map((file) => {
+      const st = statSync(join(modelsDirectory(base), spec.repo, file), { throwIfNoEntry: false })
+      return st ? `${st.size}:${st.mtimeMs}` : "-"
+    })
+    .join("|")
+
+/** Throws `ModelNotInstalled` unless every file of the model is verified. Reads only. Remembers a mismatch in `damaged`. */
+async function verifyModel(spec: ModelSpec, base: string, key: string): Promise<void> {
+  // Taken before the hashing: a file replaced meanwhile has another stamp, so the next query checks it.
+  const stamp = modelStamp(spec, base)
   for (const file of spec.files) {
-    if (!(await verified(join(modelsDirectory(base), spec.repo, file), spec.sums[file]!).catch(() => false))) throw new ModelNotInstalled()
+    // A file that could not be read (undefined) says nothing about its content: not remembered.
+    const good = await verified(join(modelsDirectory(base), spec.repo, file), spec.sums[file]!).catch(() => undefined)
+    if (good) continue
+    if (good === false) damaged.set(key, stamp)
+    throw new ModelNotInstalled()
   }
 }
 
-/** Streams the body to `path`, refusing a body larger than the pinned size. Returns the bytes written. */
-async function download(body: ReadableStream<Uint8Array>, path: string, size: number): Promise<number> {
-  let bytes = 0
-  const cap = new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      bytes += chunk.length
-      done(bytes > size ? new Error(`download is larger than the pinned size (${size} bytes)`) : null, chunk)
-    },
+/** Settles as `wait` does, or fails when it takes longer than the stall limit. Either failure is the download's. */
+async function orStalled<T>(wait: Promise<T>, limitMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stalled = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("stalled")), limitMs)
   })
-  await pipeline(Readable.fromWeb(body as never), cap, createWriteStream(path))
-  return bytes
+  try {
+    return await Promise.race([wait, stalled])
+  } catch {
+    throw new ModelDownloadFailed("no answer from the server, or the download stalled or was cut")
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Streams the body to `path`, refusing a body larger than the pinned size. Each read has the stall limit, the whole has none. */
+async function download(body: ReadableStream<Uint8Array>, path: string, size: number, limitMs: number): Promise<number> {
+  const reader = body.getReader()
+  const out = await open(path, "w")
+  try {
+    let bytes = 0
+    for (;;) {
+      const { done, value } = await orStalled(reader.read(), limitMs)
+      if (done) return bytes
+      bytes += value.length
+      if (bytes > size) throw new ModelDownloadFailed(WRONG_BUILD)
+      await out.appendFile(value)
+    }
+  } finally {
+    await out.close()
+  }
 }
 
 /**
@@ -421,17 +506,19 @@ async function fetchFile(spec: ModelSpec, file: string, base: string, io: Runtim
     rmSync(target, { force: true })
     mkdirSync(dirname(target), { recursive: true })
     const tmp = `${target}.${randomBytes(6).toString("hex")}.part`
+    const limitMs = io.stallTimeoutMs ?? STALL_TIMEOUT_MS
+    const request = new AbortController()
     try {
       const doFetch = io.fetch ?? fetch
-      const res = await doFetch(`${HUB}/${spec.repo}/resolve/main/${file}`, { signal: AbortSignal.timeout(io.fileTimeoutMs ?? FILE_TIMEOUT_MS) })
-      if (!res.ok || !res.body) throw new Error(`model file ${file} not available (${res.status})`)
-      const bytes = await download(res.body, tmp, want.size)
-      if (bytes !== want.size || (await sha256File(tmp)) !== want.sha256) {
-        throw new Error(`model file ${file} refused: its size or sha256 differ from the pinned build`)
-      }
+      const res = await orStalled(doFetch(`${HUB}/${spec.repo}/resolve/main/${file}`, { signal: request.signal }), limitMs)
+      if (!res.ok || !res.body) throw new ModelDownloadFailed(`refused by the server (HTTP ${res.status})`)
+      const bytes = await download(res.body, tmp, want.size, limitMs)
+      if (bytes !== want.size || (await sha256File(tmp)) !== want.sha256) throw new ModelDownloadFailed(WRONG_BUILD)
       renameSync(tmp, target)
       return bytes
     } catch (err) {
+      // Closes the connection of a download that is given up.
+      request.abort()
       rmSync(tmp, { force: true })
       throw err
     }
@@ -526,7 +613,11 @@ export async function createEmbedder(id: string, allowed: boolean, base: string 
   if (noFetch) {
     if (!installed(base) || !sizesMatch(spec, base)) throw new ModelNotInstalled()
     // Checked before the shared flight below, so a caller that may fetch never joins one that fails for not fetching.
-    if (!embedders.has(key)) await singleFlight(`verify:${key}`, () => verifyModel(spec, base))
+    if (!embedders.has(key)) {
+      // Known to be damaged, and the files have not changed since: no second hash of the whole model.
+      if (damaged.get(key) === modelStamp(spec, base)) throw new ModelNotInstalled()
+      await singleFlight(`verify:${key}`, () => verifyModel(spec, base, key))
+    }
   }
   const cached = embedders.get(key)
   if (cached) return cached

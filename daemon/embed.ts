@@ -2,7 +2,8 @@
  * Embedding index of the daemon (WORKBENCH D9, W14): one vector per recall entry, built from the entries the plugin
  * sends, behind `/workbench/embed/…` (daemon/routes.ts). Lazy and opt-in: the model runtime is installed and the model
  * downloaded only on a route that carries `consent: true` (the plugin sends it when a local engine is on), and the
- * recall hook keeps its 300 ms timeout on the caller side. A query with `noFetch: true` uses only what is on disk.
+ * recall hook keeps its 300 ms timeout on the caller side. An `update` with entries to embed installs the runtime when it
+ * is missing; a query never does, and with `noFetch: true` it uses only what is on disk.
  *
  * Replies are `{…}` or `{ error, code }` with fixed text (HTTP 200, like the other wb lanes). Entry text and the query
  * are never logged or echoed in errors. The index lives in `<stateDirectory>/apex/embed/<model>.json`.
@@ -23,10 +24,13 @@ import {
 } from "../core/embed-index.js"
 import {
   MODELS,
+  ModelDownloadFailed,
   ModelNotInstalled,
+  RuntimeInstallFailed,
   RuntimeNotAllowed,
   createEmbedder,
   installRuntime,
+  installed,
   removeRuntime,
   runtimeStatus,
   warmRuntimeSizes,
@@ -168,6 +172,20 @@ async function status(body: Record<string, unknown>, base: string): Promise<Rout
   }
 }
 
+/** The last update asked for per index file: the next one waits for it. */
+const updateTurns = new Map<string, Promise<unknown>>()
+
+/** Runs `run` after the updates of `path` that came before it, whether they worked or failed. */
+function inTurn<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const next = (updateTurns.get(path) ?? Promise.resolve()).then(run, run)
+  updateTurns.set(path, next)
+  const done = (): void => {
+    if (updateTurns.get(path) === next) updateTurns.delete(path)
+  }
+  next.then(done, done)
+  return next
+}
+
 async function update(body: Record<string, unknown>, base: string, options: EmbedRouteOptions): Promise<RouteReply> {
   if (body.consent !== true) return fail("no-consent", "local embeddings are off: turn them on first")
   const spec = embeddingModel(body.model)
@@ -176,10 +194,20 @@ async function update(body: Record<string, unknown>, base: string, options: Embe
   if (!entries) return fail("bad-request", "entries must be a list of {id, text}")
 
   const path = indexPath(base, spec.id)
+  // One at a time: a retry, or another OpenCode, sends the same entries while the first update still installs or embeds.
+  return inTurn(path, () => updateIndex(path, spec, entries, base, options))
+}
+
+async function updateIndex(path: string, spec: ModelSpec, entries: readonly EmbedEntry[], base: string, options: EmbedRouteOptions): Promise<RouteReply> {
   let index: EmbedIndexFile = loadEmbedIndex(path, spec.id, spec.dim!)
-  const plan = planUpdate(index, entries)
+  let plan = planUpdate(index, entries)
   if (plan.missing.length > 0) {
+    // Only here: a query never installs, and the caller's consent was checked above.
+    if (!installed(base)) await (options.install ?? installRuntime)(true, base)
     const embedder = await (options.embedder ?? defaultEmbedder)(spec.id, true, base, false)
+    // A first run takes minutes to get here: plan again from the index as it is now.
+    index = loadEmbedIndex(path, spec.id, spec.dim!)
+    plan = planUpdate(index, entries)
     // One bulk job per batch: a dictation queued during the reindex runs after the batch in flight, not after all of it.
     const items: { id: string; hash: string; vector: Float32Array }[] = []
     for (const batch of batchesOf(plan.missing)) {
@@ -236,11 +264,16 @@ function remove(base: string): RouteReply {
   return { status: 200, body: { removed: true, runtime: runtimeStatus(base) } }
 }
 
+/** Requests being served. An install or a download goes on after its client gave up, so the daemon asks before it exits. */
+let serving = 0
+export const embedRequests = (): number => serving
+
 /** Route handler for `/workbench/embed/…` (daemon/routes.ts). Null for any path it does not own. */
 export function createEmbedRoute(options: EmbedRouteOptions = {}) {
   return async (method: string, pathname: string, body: Record<string, unknown>): Promise<RouteReply | null> => {
     if (!pathname.startsWith(PREFIX) || method !== "POST") return null
     const base = options.base ?? stateDirectory()
+    serving++
     try {
       switch (pathname.slice(PREFIX.length)) {
         case "status":
@@ -259,7 +292,11 @@ export function createEmbedRoute(options: EmbedRouteOptions = {}) {
     } catch (err) {
       if (err instanceof RuntimeNotAllowed) return fail("no-consent", err.message)
       if (err instanceof ModelNotInstalled) return fail("not-installed", err.message)
+      if (err instanceof RuntimeInstallFailed) return fail("install-failed", err.message)
+      if (err instanceof ModelDownloadFailed) return fail("download-failed", err.message)
       return fail("failed", "embedding failed")
+    } finally {
+      serving--
     }
   }
 }

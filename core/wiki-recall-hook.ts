@@ -99,7 +99,7 @@ export const EMBED_QUERY_TIMEOUT_MS = 300
 export const EMBED_UPDATE_TIMEOUT_MS = 120_000
 /** Budget of each background warm-up request (the first query of a daemon loads the model). Nobody waits for it. */
 const EMBED_WARM_TIMEOUT_MS = 120_000
-/** After a failed warm-up, no new one for this long: a daemon that cannot start is not launched on every prompt. */
+/** After a failed warm-up or index update, no new one for this long: a daemon that cannot start is not launched on every prompt. */
 export const EMBED_WARM_RETRY_MS = 5 * 60_000
 /** Text sent per entry for embedding: the start of `title body` (the model reads a short window). */
 const EMBED_TEXT_CHARS = 600
@@ -128,6 +128,10 @@ interface Cell {
   /** A daemon warm-up is in flight (`warmEmbeddings`). */
   embedWarming: boolean
   embedWarmLogged: boolean
+  /** When the last index attempt failed: the model check, the update, or a start of the daemon (`EMBED_WARM_RETRY_MS`). */
+  embedFailedAt?: number
+  /** The last update timed out here and the daemon may still be working on it. */
+  embedUnfinished?: boolean
   /** When the last warm-up failed (`EMBED_WARM_RETRY_MS`). */
   embedWarmFailedAt?: number
   /** Download consent per model, for this process. */
@@ -226,6 +230,8 @@ export function resetRecallForTest(): void {
   c.embedWarming = false
   c.embedWarmLogged = false
   c.embedWarmFailedAt = undefined
+  c.embedFailedAt = undefined
+  c.embedUnfinished = undefined
 }
 
 /** Forgets the daemon index state: the next refresh sends the whole wiki again (after a runtime removal). */
@@ -259,19 +265,47 @@ export function indexable(index: RecallIndex): { id: string; text: string }[] {
     .map((entry) => ({ id: entry.key, text: `${entry.title} ${entry.body}`.slice(0, EMBED_TEXT_CHARS) }))
 }
 
+/** True while the wait after a failure at `at` lasts (`EMBED_WARM_RETRY_MS`). */
+const waiting = (at: number | undefined, now: () => number): boolean => at !== undefined && now() - at < EMBED_WARM_RETRY_MS
+
+/**
+ * A failed index update: the next attempt waits `EMBED_WARM_RETRY_MS`, also if the wiki changes. Logged once, except a
+ * timeout: the daemon goes on with a first run (install, download) after the client gave up, and that is no failure.
+ */
+function updateFailed(embeddings: RecallEmbeddings, error: unknown, now: () => number): void {
+  const c = cell()
+  c.embedFailedAt = now()
+  c.embedUnfinished = (error as { code?: unknown } | undefined)?.code === "timeout"
+  if (c.embedUnfinished) {
+    if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: index not ready yet, asked again in ${EMBED_WARM_RETRY_MS / 60_000} minutes`)
+    return
+  }
+  if (c.embedLogged) return
+  c.embedLogged = true
+  pluginLog("warn", `[apex.recall] embedding index update failed, lexical recall only: ${String((error as Error)?.message ?? error)}`)
+}
+
 /**
  * Keeps the daemon index in step with the wiki: one update per wiki change (the index mtime), never two at once.
- * Fire and forget: a failure is logged once and the hook keeps using the lexical order.
+ * Fire and forget: a failure is logged once, stops new attempts for a while (`embedFailedAt`), and the hook keeps
+ * using the lexical order.
  */
-export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallIndex, where?: { readonly sessionID: string; readonly directory: string }): void {
+export function refreshEmbedIndex(
+  embeddings: RecallEmbeddings,
+  index: RecallIndex,
+  where?: { readonly sessionID: string; readonly directory: string },
+  now: () => number = Date.now,
+): void {
   const c = cell()
   if (c.embedModel !== undefined && c.embedModel !== embeddings.model) {
     c.embedMtime = undefined
     c.embedDim = undefined
     c.embedSkipped = undefined
+    c.embedFailedAt = undefined
+    c.embedUnfinished = false
   }
   c.embedModel = embeddings.model
-  if (c.embedRefreshing || c.embedMtime === index.mtime) return
+  if (c.embedRefreshing || c.embedMtime === index.mtime || waiting(c.embedFailedAt, now)) return
   if (embeddings.consent && c.embedConsent?.[embeddings.model] !== "granted") {
     if (c.embedConsent?.[embeddings.model] === "denied") return
     // Ask (or find the model installed) first; the update runs once consent is known. One question at a time.
@@ -283,7 +317,17 @@ export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallInd
       sessionID: where?.sessionID,
       // The question belongs to the session's own folder: a window only shows the requests of its folder.
       directory: where?.directory ?? "",
-      status: () => embeddings.client.call("status", { model }, 10_000, { spawn: true }),
+      // Noted here: `ensureConsent` answers "later" both for this failure and for a prompt with no session to ask in.
+      status: () =>
+        embeddings.client.call("status", { model }, 10_000, { spawn: true }).catch((error: unknown) => {
+          c.embedFailedAt = now()
+          // The daemon did not answer, as in a failed warm-up: they share the log line, and the update keeps its own.
+          if (!c.embedWarmLogged) {
+            c.embedWarmLogged = true
+            pluginLog("warn", `[apex.recall] embeddings model check failed, lexical recall only: ${String((error as Error)?.message ?? error)}`)
+          }
+          throw error
+        }),
       runtimeEstimate: RUNTIME_DOWNLOAD_ESTIMATE_BYTES,
     })
       .then((answer) => {
@@ -294,7 +338,7 @@ export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallInd
       .catch(() => undefined)
       .finally(() => {
         c.embedRefreshing = false
-        if (c.embedConsent?.[model] === "granted") refreshEmbedIndex(embeddings, index, where)
+        if (c.embedConsent?.[model] === "granted") refreshEmbedIndex(embeddings, index, where, now)
       })
     return
   }
@@ -316,20 +360,16 @@ export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallInd
   }
   c.embedSkipped = undefined
   c.embedRefreshing = true
-  if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: indexing ${entries.length} entries (a first run downloads the model; progress: daemon embed status, runtime.models[].bytes of totalBytes)`)
+  if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: indexing ${entries.length} entries (a first run installs the runtime and downloads the model, which takes minutes; progress: daemon embed status, runtime.models[].bytes of totalBytes)`)
   embeddings.client
     .call("update", body, EMBED_UPDATE_TIMEOUT_MS, { spawn: true })
     .then((reply) => {
       c.embedMtime = index.mtime
+      c.embedUnfinished = false
       if (typeof reply.dim === "number") c.embedDim = reply.dim
       if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: index ready`)
     })
-    .catch((error: unknown) => {
-      if (!c.embedLogged) {
-        c.embedLogged = true
-        pluginLog("warn", `[apex.recall] embedding index update failed, lexical recall only: ${String((error as Error)?.message ?? error)}`)
-      }
-    })
+    .catch((error: unknown) => updateFailed(embeddings, error, now))
     .finally(() => {
       c.embedRefreshing = false
     })
@@ -361,9 +401,11 @@ export async function semanticRanking(
     return { ids, ms: Math.round(performance.now() - started) }
   } catch (error) {
     const code = (error as { code?: unknown } | undefined)?.code
-    // No daemon is the normal state after an idle exit, and so is a timeout while the warm-up loads the model: neither may
-    // use up the one log line of a real failure.
-    const cold = code === "daemon-not-running" || (code === "timeout" && cell().embedWarming)
+    // No daemon is the normal state after an idle exit, and so is a timeout while the warm-up loads the model, or a timeout
+    // and a missing model while an index update installs it: none may use up the one log line of a real failure.
+    const c = cell()
+    const updating = c.embedRefreshing || c.embedUnfinished === true
+    const cold = code === "daemon-not-running" || (code === "timeout" && (c.embedWarming || updating)) || (code === "not-installed" && updating)
     if (!cold && !cell().embedLogged) {
       cell().embedLogged = true
       pluginLog("warn", `[apex.recall] semantic query failed, lexical recall used: ${String((error as Error)?.message ?? error)}`)
@@ -376,7 +418,7 @@ export async function semanticRanking(
  * Brings the semantic recall back after the daemon exited for idleness: starts the daemon and makes it load the model,
  * in the background, so a later prompt finds both ready. Only the live recall path calls it (`deliverRecall`, after a
  * query that found no daemon). Fire and forget, one at a time. A failure is logged once and stops new ones for
- * `EMBED_WARM_RETRY_MS`.
+ * `EMBED_WARM_RETRY_MS`; a failed start counts for the index update too, and the other way round.
  *
  * Skipped while an index refresh is in flight: that one already starts the daemon, and two would launch two processes.
  * It never downloads (`noFetch`, daemon/embed.ts). It is one request, not a keep-alive: the daemon exits again when idle.
@@ -384,11 +426,13 @@ export async function semanticRanking(
 function warmEmbeddings(embeddings: RecallEmbeddings, now: () => number): void {
   const c = cell()
   if (c.embedWarming || c.embedRefreshing) return
-  if (c.embedWarmFailedAt !== undefined && now() - c.embedWarmFailedAt < EMBED_WARM_RETRY_MS) return
+  if (waiting(c.embedWarmFailedAt, now) || waiting(c.embedFailedAt, now)) return
   c.embedWarming = true
+  let started = false
   void (async () => {
     const { client, model } = embeddings
     await client.call("status", { model }, EMBED_WARM_TIMEOUT_MS, { spawn: true })
+    started = true
     // The start took seconds: the person may have turned embeddings off, or changed the model, meanwhile.
     if (embedOn()?.model !== model) return
     // An `update` with nothing new does not load the model; a query does (daemon/embed.ts). A fixed text, no entries: the
@@ -397,6 +441,7 @@ function warmEmbeddings(embeddings: RecallEmbeddings, now: () => number): void {
   })()
     .catch((error: unknown) => {
       c.embedWarmFailedAt = now()
+      if (!started) c.embedFailedAt = c.embedWarmFailedAt
       if (c.embedWarmLogged) return
       c.embedWarmLogged = true
       pluginLog("warn", `[apex.recall] embeddings warm-up failed, lexical recall until the daemon runs: ${String((error as Error)?.message ?? error)}`)
@@ -486,7 +531,7 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     // Embeddings (shadow / hybrid): the semantic order of this query, with a 300 ms budget. Lexical on any failure.
     const embeddings = query !== "" ? embedOn() : undefined
     const limit = runtime.config.maxItems * 4
-    if (embeddings) refreshEmbedIndex(embeddings, index, { sessionID, directory: ctx.location?.directory ?? process.cwd() })
+    if (embeddings) refreshEmbedIndex(embeddings, index, { sessionID, directory: ctx.location?.directory ?? process.cwd() }, runtime.now ?? Date.now)
     const semantic = embeddings ? yield* Effect.promise(() => semanticRanking(embeddings, index, query, limit)) : undefined
     // The daemon exited for idleness: this turn stays lexical, a later one finds the daemon and the model ready.
     if (embeddings && semantic?.error === "daemon-not-running") warmEmbeddings(embeddings, runtime.now ?? Date.now)
@@ -728,7 +773,7 @@ export function registerRecall(ctx: Plugin.Context, runtime: RecallRuntime) {
     if (!runtime.config.enabled) return
     // At start: the daemon index follows the wiki (one update when its mtime differs from the last one sent).
     const embeddings = embedOn()
-    if (embeddings) refreshEmbedIndex(embeddings, loadRecallIndex(runtime.wikiDir))
+    if (embeddings) refreshEmbedIndex(embeddings, loadRecallIndex(runtime.wikiDir), undefined, runtime.now ?? Date.now)
     yield* ctx.session.hook("prompt", (event) => recallForPrompt(ctx, event as unknown as PromptEvent))
     yield* ctx.event.subscribe({ types: ["session.compaction.ended"] } as never).pipe(
       Stream.runForEach((event) =>
