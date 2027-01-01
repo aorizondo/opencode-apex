@@ -188,16 +188,19 @@ export interface PageContext {
 
 /** Programs that send what they read to a socket: the request may be in another command of the pipe. */
 const RAW = /^(?:nc|ncat|netcat|nc\.\w+|socat|openssl\s(?:.*\s)?s_client)(?:\s|$)/s
-/** They print the whole environment: also `export -p` and `declare -x` with nothing else. */
-const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export -p$|^declare -x$/
+/** They print the whole environment, with nothing else: `set -e` and `declare -x A=1` print nothing. */
+const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export -p$|^declare -[px]$|^set$/
 /** They read a process's environment file, where a shell started from OpenCode's server inherits its password. */
-const READS_ENVIRON = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|head|tail|grep)\s+(?:\S+\s+)*\/proc\/(?:self|\d+)\/environ(?:\s|$)/
+const READS_ENVIRON = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|head|tail|grep)\s+(?:\S+\s+)*\/proc\/(?:self|\d+|\$\$)\/environ(?:\s|$)/
+/** … or get it as their input: `tr '\0' '\n' < /proc/self/environ`. */
+const ENVIRON_INPUT = /(?<!<)<\s*["']?\/proc\/(?:self|\d+|\$\$)\/environ(?![\w/])/
 
 function shellRisk(commands: readonly string[], alone: boolean, passwordInEnv: boolean): string | undefined {
   if (opensServer(commands)) return OPENS
   const whole = commands.join("\n")
   for (const command of commands) {
     const forms = outboundForms(command)
+    if (passwordInEnv && ENVIRON_INPUT.test(command)) return OPENS
     if (writesStore(command, whole)) return STORES
     for (const form of forms) {
       const label = cli(form)

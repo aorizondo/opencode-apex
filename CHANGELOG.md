@@ -3,6 +3,22 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.11] — 2027-01-01
+
+### Security
+
+- **An order of yours no longer stands when your "wait, no" was hidden behind another plugin's text.** Some plugins put their own text in front of what you type. If that made the message too long to show the advisor in full, apex counted it as read. Now the call is left to you, unless the whole message is one marked block with no room for words of yours. Long notices of that kind still do not get in the way of your orders.
+- **More ways to print OpenCode's password ask first.** When the server's password is in its environment, a bare `set`, `declare -p`, `cat /proc/$$/environ` and `tr … < /proc/self/environ` now ask, as a bare `env` already did. `set -e`, `set -euo pipefail` and the like do not.
+
+### Fixed
+
+- **One very long paste no longer makes every later risky call ask you.** A message of more than 16,384 characters has no words the advisor can quote, but your orders in other messages count again.
+- Checking a quote against a long message full of "no." takes far less time.
+
+### Documentation
+
+- [Who can authorise](docs/ADVISOR.md#who-can-authorise) now says it outright: a "wait, no" typed into a subagent from the terminal or a phone app does not end an approval you gave by answering a prompt. Typed in the main session, it does.
+
 ## [2.5.10] — 2027-01-01
 
 ### Security

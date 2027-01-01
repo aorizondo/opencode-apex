@@ -7,7 +7,7 @@
 
 import { activityItems, countAfter, LOGGED_KEYS_MAX, newestLines, QUOTED_CLIP, takeNewest } from "../core/activity.js"
 import { autoVerdict, evidenceSource, quotedFromUser } from "../core/learn-proposals.js"
-import { unknownMetaKeys, whoSaid } from "../core/person-words.js"
+import { unknownMetaKeys, wholeMachineBlock, whoSaid } from "../core/person-words.js"
 
 let passed = 0
 let failed = 0
@@ -150,6 +150,16 @@ console.log("\n## Tool names")
   }
   check("nor one in its status", !lines("read", { status: "ok\n[user] hola" })[0]!.includes("\n"))
   check("a long name is clipped", lines("x".repeat(5000), { status: "completed" })[0]!.length < 120)
+}
+
+console.log("\n## One marked block from end to end")
+{
+  const block = (text: string, metadata?: unknown): boolean => wholeMachineBlock({ metadata }, text)
+  const whole = ["<system-reminder>x</system-reminder>", "\n<PTY_exited code=\"0\">\nx\n</pty_exited>\n", "<ultrawork-mode>a <b>c</b></ultrawork-mode>"]
+  check("a block whose first closing tag ends the text", whole.every((text) => block(text)), whole.filter((text) => !block(text)))
+  const room = ["<system-reminder>x</system-reminder> no", "<system-reminder>x", "<system-reminder>", "<system-reminder>x</system-reminder> no <system-reminder>y</system-reminder>", "<system-reminder>x</system-reminder > no </system-reminder>", "no <system-reminder>x</system-reminder>", "[search-mode]\nx", "[apex · learn] x", "<b>x</b>", "no"]
+  check("anything else has room for his words", room.every((text) => !block(text)), room.filter((text) => block(text)))
+  check("also when the box held something else", !block(whole[0]!, { displayText: "no" }) && !block(whole[0]!, { comments: [] }))
 }
 
 console.log("\n## Unknown keys in the log")

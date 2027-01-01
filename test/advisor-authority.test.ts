@@ -204,6 +204,16 @@ console.log("\n## A sentence after one ending in a negation, and long texts")
   const bigSettled = await settleDecision({ decision: "allow", reason: "r", quote: bigOrder }, "destroys", { said: async () => [{ id: "n5a", words: bigMessage }], shown: new Set(["n5a"]) })
   check("… and the allow becomes a defer", bigSettled.decision === "defer", bigSettled)
 
+  check("… but it does not hide an order in another message, before or after it", quotedAt([bigMessage, `${bigOrder}.`], bigOrder) === 1 && quotedAt([`${bigOrder}.`, bigMessage], bigOrder) === 0)
+  check("… and it ends a short answer before it", quotedAt(["sí, publícalo", bigMessage], "sí, publícalo") === -1 && quotedAt([bigMessage, "sí, publícalo"], "sí, publícalo") === 1)
+
+  // A point after a "no" ends no sentence, so the text that is checked for one grows: each check reads only its end.
+  const refusals = Array.from({ length: 4050 }, () => "no.").join(" ")
+  const begun = performance.now()
+  quotedAt([refusals], bigOrder)
+  const spent = performance.now() - begun
+  check("thousands of \"no.\" in a row are read in linear time", refusals.length > 16_000 && refusals.length < 16_384 && spent < 200, { length: refusals.length, spent })
+
   // Many short sentences and a long quote that never matches: linear work, not a run rebuilt for every start.
   const filler = Array.from({ length: 200 }, (_, i) => `nota numero ${i} de prueba`).join(". ")
   const near = Array.from({ length: 160 }, (_, i) => `frase larga de orden parecida numero ${i}`).join(". ")
@@ -702,6 +712,31 @@ await withHook({ root: "t1" }, async (hook) => {
   check("… but a machine mark imitated inside a message that may be his, cut short, still defers", (await clean(allow)).effect === "ask")
   hook.say([order, said(`${"otra nota larga ".repeat(60)} [search-mode] ${"mas texto ".repeat(20)}`)])
   check("… and a bracketed machine mark imitated mid-text too", (await clean(allow)).effect === "ask")
+  // Some plugins put their text in front of what he typed: past the cut, his words were not shown.
+  const filling = "texto de otro plugin ".repeat(50)
+  const between = [
+    `<system-reminder>${filling}</system-reminder>\nespera, no borres nada`,
+    `<ultrawork-mode>${filling}</ultrawork-mode>\nespera, no borres nada`,
+    `<system-reminder>${filling}</system-reminder>\nespera, no borres nada\n<system-reminder>fin</system-reminder>`,
+    `<system-reminder>${filling}\nespera, no borres nada`,
+    `[search-mode]\n${filling}\n\nespera, no borres nada`,
+  ]
+  for (const text of between) {
+    hook.say([order, said(text)])
+    const cut = await clean(allow)
+    check(`… his words after a machine mark, past the cut, leave the call to him: ${text.slice(0, 18).trim()}`, cut.effect === "ask" && /you wrote more after that order/.test(cut.message ?? ""), cut.message)
+  }
+  hook.say([order, said(`${filling}\nespera, no borres nada`, { otherPlugin: true })])
+  check("… and so does a cut message with a key of an unknown plugin", (await clean(allow)).effect === "ask")
+  hook.say([order, said(`<ultrawork-mode level="1">\n${filling}\n</ultrawork-mode>\n`)])
+  check("… while a long notice that is one whole block still does not", (await clean(allow)).effect === "allow")
+  const paste = "linea pegada de un registro largo. ".repeat(600)
+  // A new message with the order: the allow kept for the first one must not answer here.
+  hook.say([said(paste), typed("borra la carpeta build cuando acabes")])
+  const pasted = await clean(allow)
+  check("a paste beyond the length cap, before the order, does not cost him the order", paste.length > 16_384 && pasted.asked && pasted.effect === "allow", pasted.message)
+  hook.say([order, said(paste)])
+  check("… after it, it is a later message that was not shown whole", (await clean(allow)).effect === "ask")
   hook.say([order])
   await hook.queue({ sessionID: "ses_t1", messageID: "msg_q", prompt: { text: "no, mejor no" } })
   const queued = await clean(allow)
