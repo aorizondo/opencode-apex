@@ -108,7 +108,7 @@ import { deliverViaFork, forkPermission, isSummaryFork, liveForkIO, memoryForkRo
 import { shadow } from "./core/shadow.js"
 import { sendNote } from "./core/notes.js"
 import { countStat } from "./core/tour-stats.js"
-import { defaultStateFile, isQuotaFailure, readState, type Tier } from "./core/model-tiers.js"
+import { blockedSet, defaultStateFile, formatModel, isQuotaFailure, pickModel, readState, type Tier } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
 import { outboundRedact } from "./redact.js"
@@ -788,6 +788,12 @@ export function register(
             const learned = readState(stateFile)
             const list = librarianCandidatesNow()
             return list.length > 0 ? librarianModelChoice(list, learned) : undefined
+          },
+          // The judge of unattended writes runs on the fast tier; with its provider blocked there is none, and items wait.
+          judgeModel: () => {
+            const learned = readState(stateFile)
+            const choice = pickModel(advisorCandidates("tier:fast", learned, config.tiers), null, blockedSet(learned))
+            return choice ? formatModel(choice) : undefined
           },
         }),
       )

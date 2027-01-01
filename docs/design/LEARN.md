@@ -143,6 +143,8 @@ writes to the registry use read-modify-write **under a lock per card** (phase 0:
 ### Filter (in code, no tokens)
 
 - `[user]` the person's literal messages: the only source with authority.
+- `[unmarked]` (learning) a user message that nothing marks as the person's or as another program's: it counts as a turn and may be
+  proposed from, never saved alone.
 - `[agent]` only the final text, truncated; no reasoning.
 - `[tool]` name, summarized arguments, status and the first line of the error. No outputs. Repeated calls
   grouped into one.

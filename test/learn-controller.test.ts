@@ -706,13 +706,29 @@ try {
   }
   {
     // 1: a quote about the item's own content (shared content words with the [user] line) is auto-applied.
-    const p = await learnPass(join(dir, "wiki-tie-b"), {}, true, delta("[user] siempre dry-run antes de aplicar cambios en producción, siempre"))
-    const body = "Siempre hacer dry-run antes de aplicar cambios en el entorno de producción, revisando primero el plan que muestra el comando y luego confirmando el cambio."
+    const p = await learnPass(join(dir, "wiki-tie-b"), {}, true, delta("[user] siempre dry-run antes de aplicar cambios en el esquema, siempre"))
+    const body = "Siempre hacer dry-run antes de aplicar cambios en el esquema."
     const r = await p.c.learn("lib_1", {
       requestID: p.id,
       items: [{ type: "lesson", title: "Dry-run antes de aplicar", body, evidence: "dry-run antes de aplicar cambios", action: "create", target: "log" }],
     })
     check("1: quote about the item's own content: auto-applied", /1 written to wiki/.test(r) && storedNamed("Dry-run antes de aplicar")?.status === "applied", r)
+    const q = await learnPass(join(dir, "wiki-tie-d"), {}, true, delta("[user] siempre dry-run antes de aplicar cambios en el esquema, siempre"))
+    const longer = "Siempre hacer dry-run antes de aplicar cambios en el esquema de datos, revisando primero el plan que muestra el comando y luego confirmando el cambio."
+    const r2 = await q.c.learn("lib_1", {
+      requestID: q.id,
+      items: [{ type: "lesson", title: "Dry-run con plan revisado", body: longer, evidence: "dry-run antes de aplicar cambios", action: "create", target: "log" }],
+    })
+    check("1: the same quote under a body that mostly adds to it: queued for approval", /1 queued for approval/.test(r2) && storedNamed("Dry-run con plan revisado")?.status === "staged", r2)
+  }
+  {
+    // The same kind of quote about production is a sensitive topic: it waits for the person, at the default level too.
+    const p = await learnPass(join(dir, "wiki-tie-c"), {}, true, delta("[user] siempre dry-run antes de aplicar cambios en producción, siempre"))
+    const r = await p.c.learn("lib_1", {
+      requestID: p.id,
+      items: [{ type: "lesson", title: "Dry-run en producción", body: "Dry-run antes de aplicar cambios en producción.", evidence: "dry-run antes de aplicar cambios", action: "create", target: "log" }],
+    })
+    check("1: the same about production: queued for approval", /1 queued for approval/.test(r) && storedNamed("Dry-run en producción")?.status === "staged", r)
   }
   {
     // 2: the consolidation pass ends only when the session that received it goes idle.

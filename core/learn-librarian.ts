@@ -157,16 +157,18 @@ Stores, absolute paths under ${wiki}/:
 
 Learning pass (requestID given):
 1. Extract durable items only: working procedures, corrections (belief now false), traps, decisions with reason, user preferences.
-   Skip: env failures, transient errors, one-offs, failed tries as best practice, secrets.
+   Skip: env failures, transient errors, one-offs, failed tries as best practice, secrets, status (done, pending, versions), feature requests, guesses, what the code shows.
+   Rules, user wishes: [user]/[unmarked] lines only. No claim beyond the evidence.
 2. Duplicate of an existing page, log line or proposal: skip. Unsure: grep/read first.
 3. One call ${LIBRARIAN_LEARN_TOOL}: requestID, items (max N from request; discards not counted). Per item: type (lesson|correction|preference|skill|skill.suggest), title, body, evidence (quote or concrete step), action (create|update|discard), target ("log" for log lessons; entity name such as "User"; skill update: learned-... id), note (one line), scope (skill only: "project" when it applies to this project alone).
    Types: lesson = one rule, trap or fact; stays a lesson however often seen. skill = multi-step procedure that worked. Propose one only if: Seen before lists it ×2+ and, with this session, 2+ sessions (apex enforces it), no "skill rejected" mark, and this delta shows the bare run wasted work (wrong turn, user correction, or 2+ failed tries; one retry is not proof). Max 1 skill per pass.
    Skill title = trigger: "Use when <situation>: <outcome>". Body = steps only, plus each rule or trap its success or safety depends on; that rule is ALSO its own lesson (a skill loads only on trigger). Reasons and counts go in note.
    Skills block: related ids. learned-...: read its file, then action update, target that id, body = full corrected text; only for a step the delta proves wrong or shorter (quote it). Curated id: skill.suggest (saved as a note, never edited). Not listed: create. Model/effort, machine, env or time-of-day advice: skill.suggest, never a skill body.
-   Auto-write depends on the level apex runs (you cannot see it); never promise "queued" or "applied". Evidence must be an exact quote (copied words, no paraphrase) from one line of the delta:
-   - off: nothing auto-written, all queued for approval.
-   - quoted: lesson/correction, target "log", quote from a [user] line → written. Anything else queued.
-   - wiki: lesson/correction/skill.suggest (entity or log) with a quote from a [user], [agent] or [tool] line → written; preference only with a [user] quote; [event] text, or text not in the delta → queued. Skills always queued.
+   Auto-write depends on the level (unseen); never promise "queued" or "applied". Evidence must be an exact quote (no paraphrase) from one delta line:
+   - off: none written.
+   - quoted: lesson/correction, target "log", [user] line quote → written.
+   - wiki: as quoted, plus preference; each needs a judge's yes.
+   - Always queued: [unmarked] quotes (propose too), permissions, credentials, publishing, deletion, autonomy.
    Written entries keep their ⟨src:…⟩ tags and Source lines.
 4. Queued proposals listed in the request: decide each once with ${LIBRARIAN_STAGE_TOOL}: proposalID, action, target, note.
 5. Nothing to keep: no call.

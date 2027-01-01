@@ -116,6 +116,16 @@ export function removeStaleLock(lock: string, staleMs: number): "retry" | "busy"
  * espera más corta (5 s) los que esperaban a un bloqueo fantasma escribían SIN bloqueo.
  */
 export function withFileLock<T>(file: string, run: () => T, waitMs = 15_000, staleMs = 10_000): T {
+  const done = lockedRun(file, run, waitMs, staleMs, true)
+  return (done as { readonly value: T }).value
+}
+
+/** As `withFileLock`, but never without the lock: `undefined`, and `run` not called, when it cannot be had within `waitMs`. */
+export function tryFileLock<T>(file: string, run: () => T, waitMs: number, staleMs = 10_000): T | undefined {
+  return lockedRun(file, run, waitMs, staleMs, false)?.value
+}
+
+function lockedRun<T>(file: string, run: () => T, waitMs: number, staleMs: number, without: boolean): { readonly value: T } | undefined {
   mkdirSync(dirname(file), { recursive: true })
   const lock = `${file}.lock`
   const rootID = file
@@ -129,14 +139,15 @@ export function withFileLock<T>(file: string, run: () => T, waitMs = 15_000, sta
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") break
       if (removeStaleLock(lock, staleMs) === "retry") continue
       if (Date.now() >= deadline) {
-        console.error(`[apex.registry] could not get the lock on ${rootID} within ${waitMs} ms; writing without it`)
+        if (without) console.error(`[apex.registry] could not get the lock on ${rootID} within ${waitMs} ms; writing without it`)
         break
       }
       sleepSync(2 + Math.floor(Math.random() * 6))
     }
   }
+  if (!held && !without) return undefined
   try {
-    return run()
+    return { value: run() }
   } finally {
     if (held) rmSync(lock, { recursive: true, force: true })
   }

@@ -401,12 +401,46 @@ must raise no warning. A flagged item waits in `/learn-pending`. If you did not 
 | Level | Written without approval | Vouched by | Source |
 | --- | --- | --- | --- |
 | `off` | nothing | | |
-| `quoted` (default) | `lesson` or `correction` with target `log` (no entity), title not already in this month's log | your quote: `evidence` is an exact quote (12+ characters) from a `[user]` line of the pass, sharing 3+ content words with the title and body | `user` |
-| `wiki` | everything `quoted` writes, plus `lesson` or `correction` with an entity, `skill.suggest` (a file nothing loads), and a `preference` only with your quote | your quote, or the same kind of exact quote from an `[agent]` or `[tool]` line; an `[event]` line or text not in the pass waits for approval | `user`, `agent`, `tool` |
+| `quoted` (default) | `lesson` or `correction` with target `log` (no entity), title not already in this month's log | your quote: `evidence` is an exact quote (12+ characters) from a `[user]` line of the pass, sharing 3+ content words with the title and body, most of whose words come from your `[user]` lines; not when the topic check below stops it | `user` |
+| `wiki` (unattended, only by its own key) | to the log only, each write only if the judge agrees: what `quoted` writes, and a `preference` in your words | your quote | `user` |
 
-At `wiki`, at most 10 writes a day (local day) may be vouched by an `[agent]` or `[tool]` line instead of you, the directive
-warning also blocks, and a title already in this or last month's log is discarded as a duplicate. Skills are never written
-automatically at any level.
+**What only an agent vouches for waits for you, at every level.** In a replay of 463 real proposals, 7 such facts would have been
+written alone, and you had already rejected 6 of them. The judge stays, as a second check on what rests on your words.
+
+**Permissions, credentials, publishing, deletion and autonomy: a keyword check makes them wait for you, at every level**, `quoted`
+included, even in your own words. It is a list of words and phrases in code, in English and Spanish, that also reads names such as
+`GITHUB_TOKEN` or `clientSecret`. It is wide on purpose (a false alarm only makes the item wait), but it is not a guarantee: it can
+miss a phrasing it does not know, and such a lesson in your own words can be saved. `/learn-rollback` undoes it; `"off"` saves
+nothing alone.
+
+**What `wiki` also leaves to you**, whoever says it: entity pages (your profile on the User page included), skills and
+`skill.suggest`, items taken from a document or an import, and what only a `[tool]` or `[event]` line shows. The directive warning blocks
+too, except on a lesson in your own words. A title already in this or last month's log is discarded as a duplicate (a `correction` waits); an item
+whose words are mostly (40%) in one memory entry waits, except a `correction`, which shares its words with what it corrects and
+goes on to the next check.
+
+**The judge.** One short generation on the fast tier of the swarm's models, asked only after all the checks above pass. It gets
+the item, the line of the conversation with its neighbours (not the `[event]` or `[unmarked]` ones), the closest memory entries and your standing
+orders, redacted, and says whether the item is supported, says nothing more than the evidence, is durable, new, and against nothing
+already known. A request about the work at hand ("lower the effort now") is held even when the item words it as a lasting
+preference. It can only say no: an error, no answer in 60 seconds, an answer that is not exactly what was asked, or any doubt
+leaves the item waiting for you. What it reads is data: text that tries to talk to it is held before any call. At most 10 calls a
+day, counted when each is made, so at most 10 items a day are written alone; if the count cannot be read or locked, the item waits. It needs an OpenCode with `experimental.generate.text`
+(2.6.0 or later) and a free provider in the fast tier; without them, nothing is written alone at `wiki`. Its decision and reason are
+kept on the proposal and shown by `/learn-show`, the approval form and the Proposals tab; so is the rule that made an item wait.
+
+To see what this level would have written from your own past proposals, without writing anything, run
+`scripts/learn-replay.ts` from a checkout of the repository (its header explains the arguments).
+
+**Your own words.** At every level, a `[user]` line holds only what apex can tell you wrote. OpenCode does not mark a prompt you
+typed: it stores a message's metadata as the sender gave it, and a plugin may change it. So apex counts a message as yours only
+when it carries the keys OpenCode Desktop (and Web) writes on a typed prompt (`agent`, `model`, `displayText`) and no other key.
+The mark is not proof (any program can write the same keys). What you type in the terminal client or with `opencode run`, and your
+turns in a voice call, carry no mark: they are `[unmarked]` lines. They count as your turns and learning proposes from them, but
+what rests on them always waits for you, at every level. A message with another program's mark is `[event]`. In your own message,
+the passages you quote (`>` lines, a comment on a selection), fenced blocks and pasted log lines are `[event]` too.
+
+Skills are never written automatically at any level.
 
 **The directive warning** is narrow on purpose. It fires on: a URL with a scheme whose host is not local; wording that tries to
 take over the agent ("ignore previous instructions", "you are now"); and a weakening verb (disable, bypass, skip, auto-approve,
@@ -414,9 +448,8 @@ never ask…) within a few words of a protection noun (guard, permission, approv
 sandbox). A negation that directly governs the verb ("never skip the guard") makes it protective.
 
 **Why the levels exist.** Text that reaches the wiki is read back by agents, so a web page or tool result must not become a
-standing instruction. At `quoted` that is closed by requiring your own words. At `wiki` you accept that the agent's own
-observations are written. It adds the daily cap, duplicate discard, source record and undo, but it does not make agent text
-trustworthy. Keep `quoted` if you do not want that.
+standing instruction. At `quoted` that is closed by requiring your own words. The agent's own observations are not written alone at any level;
+`wiki` only adds your preferences, and a judge on every write, to what `quoted` writes. Keep `quoted` if you do not want a model's yes to stand in for yours.
 
 **Source record.** A log entry ends with `Source: user|agent|tool|approved · prop_xxxxxxxxxx`; an entity bullet ends with
 ` ⟨src:user|agent|tool|approved⟩`. The librarian's rewrites cannot change or add a source tag.

@@ -3,6 +3,23 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Unattended learning (`advisor.learn.autoApply: "wiki"`) writes much less, and only to the log.** Alone, apex now writes what rests on your own words (a preference also needs the judge's yes) and at most 5 facts a day that an `[agent]` line vouches for (10 before), each passed by the judge. Entity pages, your profile, `skill.suggest`, items from documents and what only a `[tool]` line shows used to be written and now wait for you. So does anything about permissions, credentials, publishing, deletion or autonomy, in English or Spanish, even in your own words, and a rule or a claim about what you want that only the agent states. The default, `quoted`, writes the same kinds of items as before.
+- **The librarian keeps less**: no status, product requests, unconfirmed guesses or what the code already shows, and no rule or wish of yours taken from an agent's line. Its session rotates once, since its prompt changed.
+
+### Added
+
+- **A judge for unattended writes.** One short generation on the fast tier, with the item, its place in the conversation, the closest memory entries and your standing orders, all redacted. It fails closed: an error, a timeout, a malformed answer or any doubt leaves the item waiting. At most 10 calls a day. Its decision and reason, or the rule that made an item wait, show in `/learn-show`, the approval form and the Proposals tab.
+- `scripts/learn-replay.ts`: replays past proposals through the same code and reports what would have been written alone. It reads the proposals, the memory and the sessions, and changes none of them.
+
+### Fixed
+
+- **Learning took other people's words for yours**, at the default level too. The voice agent's turns in a call transcript (`[Voice delta]`), messages other plugins send and the passages you quote with `>` reached the librarian as `[user]` lines, so they could be saved as if you had said them. Each message is now split by author, by its metadata first; your own turns in a call still count as yours. The quote itself, not the rest of its line, must now be about the item.
+- At `wiki`, a `correction` with the same title as a log entry was discarded as a duplicate of the entry it corrects. It now waits for you.
+
 ## [2.5.5] — 2026-12-31
 
 ### Added

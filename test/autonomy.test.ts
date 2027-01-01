@@ -35,7 +35,7 @@ console.log("the table")
   const expected: Record<string, [string, string, string]> = {
     "workbench.autonomy": ["manual", "supervised", "unattended"],
     "maintenance.stuck.mode": ["shadow", "supervised", "unattended"],
-    "advisor.learn.autoApply": ["off", "off", "wiki"],
+    "advisor.learn.autoApply": ["off", "off", "quoted"],
     "hostFlags.mode": ["off", "off", "off"],
   }
   check("it lists exactly these functions", same(AUTONOMY_TABLE.map((row) => row.path), Object.keys(expected)))
@@ -88,6 +88,7 @@ console.log("the function's own key wins")
       check(`${row.path}: ${value} stays under every level`, ok)
     }
   }
+  check("unattended alone never switches unattended learning on; only its own key reaches wiki", run({ autonomy: "unattended" }).config.advisor.learn!.autoApply === "quoted" && run({ autonomy: "unattended", advisor: { learn: { autoApply: "wiki" } } }).config.advisor.learn!.autoApply === "wiki")
   check("an old boolean is a written key too", run({ autonomy: "unattended", advisor: { learn: { autoApply: false } } }).config.advisor.learn!.autoApply === "off")
   check("a key written with its default value still wins", run({ autonomy: "unattended", workbench: { autonomy: "supervised" } }).config.workbench.autonomy === "supervised")
 }

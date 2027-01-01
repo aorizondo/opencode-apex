@@ -128,6 +128,7 @@ function learnCard(item: LearnItem, host: WbTabHost): WbNode {
     ]),
     ui.text([d.seen, d.action].filter((part) => part !== undefined).join(" · "), { size: 12, color: "text-weak", wrap: true }),
     ...(d.flags ? [ui.text(d.flags, { size: 12, color: "status-danger", wrap: true })] : []),
+    ...(d.why ? [ui.text(d.why, { size: 12, color: "text-weak", wrap: true })] : []),
     ...(d.body ? d.body.lines.map((line) => ui.text(line, { size: 12, wrap: true })) : []),
     ...(d.body && d.body.hidden > 0 ? [ui.text(sayCount(say, locale, "learn.moreBody", d.body.hidden), { size: 12, color: "text-weak" })] : []),
     ...(d.evidence ? [ui.text(d.evidence, { size: 12, color: "text-weak", wrap: true })] : []),

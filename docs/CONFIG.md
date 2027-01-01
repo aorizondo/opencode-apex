@@ -430,9 +430,11 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
 - `advisor.learn.autoApply`: what learning writes to the
   wiki without approval, when `advisor.learn.wiki.apply` is on and the scanner raises no warning. `"off"`:
   nothing, everything goes to `/learn-pending`. `"quoted"` (the default): lessons and corrections with target `log` that
-  quote you. `"wiki"`: also entities and `skill.suggest`, vouched by an `[agent]` or `[tool]` line too,
-  at most 10 such writes a day, with the directive warning as an extra gate; it also writes everything `"quoted"`
-  would. Skills are never written automatically. The old booleans still work: `true` is `"quoted"`, `false` is
+  quote you, in a message OpenCode Desktop or Web marks as typed (what you type in the terminal client waits for you).
+  `"wiki"` (unattended, only by writing this key: `autonomy: "unattended"` gives `"quoted"`): to the log
+  only, also your own preferences, each write passed by a judge on the fast tier that holds whatever it doubts, at most 10 a day.
+  Entity pages, your profile and skills wait there too. At every level, what only an agent vouches for waits for you, and so does
+  what a keyword check finds to be about permissions, credentials, publishing, deletion or autonomy (it can miss a phrasing). Skills are never written automatically. The old booleans still work: `true` is `"quoted"`, `false` is
   `"off"`; the settings page shows a legacy boolean as the level it loads as. Every write records its source and
   `/learn-rollback` undoes it (when later writes sit on an entity page, only that proposal's bullet is removed);
   details in [ADVISOR.md](ADVISOR.md#learning).
@@ -988,7 +990,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `advisor.learn.nudge.hidden` | `false` | boolean | Global | Retired: does nothing. Reminders always go to the model only. |
 | `advisor.learn.wiki.dir` | unset | string | Global | Folder of the learned wiki. Empty: apex's own folder. |
 | `advisor.learn.wiki.apply` | `true` | boolean | Global | Lets apex write approved lessons, corrections and preferences into the wiki. Off: they go back to the session to save itself, and nothing is written automatically. |
-| `advisor.learn.autoApply` | `"quoted"` | `off`, `quoted`, `wiki` | Global | Off: all waits for your approval. Quoted: saves what a quote of your own message backs. Wiki: also what agents and tools showed, up to a daily limit. |
+| `advisor.learn.autoApply` | `"quoted"` | `off`, `quoted`, `wiki` | Global | Off: all waits for your approval. Quoted: saves what a quote of your own message backs. Wiki: also your preferences, and every write needs a judge's yes. |
 | `advisor.learn.recall.enabled` | `true` | boolean | Global | Sends the agent the wiki entries that fit each message. No model call; a few tokens per turn. |
 | `advisor.learn.recall.maxItems` | `3` | 0…10 | Global | Most wiki entries and hints sent per turn (0 to 10). 0 turns recall off. |
 | `advisor.learn.recall.maxChars` | `1200` | 200…4000 | Global | Most characters of recall per turn (200 to 4000). |

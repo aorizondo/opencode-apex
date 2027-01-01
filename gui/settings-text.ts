@@ -438,7 +438,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "advisor.learn.nudge.hidden": ["Hidden reminders (retired)", "Recordatorios ocultos (retirado)", "Retirado: no hace nada. Los recordatorios siempre van solo al modelo."],
   "advisor.learn.wiki.dir": ["Wiki folder", "Carpeta del wiki", "Carpeta del wiki aprendido. Vacío: la carpeta propia de apex."],
   "advisor.learn.wiki.apply": ["Apply approved changes", "Aplicar los cambios aprobados", "Permite que apex escriba en el wiki las lecciones, correcciones y preferencias aprobadas. Apagado: se devuelven a la sesión para que las guarde ella, y no se escribe nada automáticamente."],
-  "advisor.learn.autoApply": ["Write without asking", "Escribir sin preguntar", "Off: todo espera tu aprobación. Quoted: guarda lo que respalda una cita de tu propio mensaje. Wiki: también lo que mostraron agentes y herramientas, con límite diario."],
+  "advisor.learn.autoApply": ["Write without asking", "Escribir sin preguntar", "Off: todo espera tu aprobación. Quoted: guarda lo que respalda una cita de tu propio mensaje. Wiki: también tus preferencias, y cada escritura necesita el sí de un juez."],
   "advisor.learn.recall.enabled": ["Recall memory in chats", "Recordar memoria en el chat", "Envía al agente las entradas del wiki que encajan con cada mensaje. Sin llamada al modelo; unos pocos tokens por turno."],
   "advisor.learn.recall.maxItems": ["Entries per turn", "Entradas por turno", "Máximo de entradas y avisos del wiki por turno (0 a 10). 0 desactiva el recuerdo."],
   "advisor.learn.recall.maxChars": ["Size per turn", "Tamaño por turno", "Máximo de caracteres de memoria por turno (200 a 4000)."],

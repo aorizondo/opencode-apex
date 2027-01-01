@@ -4,7 +4,8 @@
  * Diseño (docs/design/LEARN.md, «Entrada: actividad filtrada, sin sondeo»):
  *   - `[user]` the person's literal text: the only source with authority.
  *   - `[event]` a prompt apex delivered into the session (events, notes; core/apex-prompts.ts):
- *     data, not the person. Only `[user]` lines count as user turns.
+ *     data, not the person, and not a user turn.
+ *   - `[unmarked]` (learning only, `ownWords`): a user message nothing marks as the person's or as another program's.
  *   - `[agent]` solo el texto final, truncado; nada de razonamiento.
  *   - `[tool]` nombre, argumentos resumidos y estado; el primer renglón del
  *     error si lo hay. Sin salidas. Llamadas idénticas seguidas, agrupadas («×N»).
@@ -17,6 +18,24 @@
  */
 
 import { userMessageText } from "./message-text.js"
+import { unknownMetaKeys, whoSaid } from "./person-words.js"
+import { pluginLog } from "./plugin-log.js"
+
+/** Most metadata keys named in the plugin log: any program chooses them, so neither the set nor the log may grow with them. */
+export const LOGGED_KEYS_MAX = 50
+/** Metadata keys of another sender already named in the plugin log (once per process), as the log shows them. */
+const loggedKeys = new Set<string>()
+function logUnknownKeys(metadata: unknown): void {
+  if (loggedKeys.size >= LOGGED_KEYS_MAX) return
+  for (const raw of unknownMetaKeys(metadata)) {
+    // Another program's text: no control characters, line breaks or quotes in the log.
+    const key = raw.slice(0, 60).replace(/[^\w.:/-]/g, "?")
+    if (loggedKeys.has(key)) continue
+    loggedKeys.add(key)
+    pluginLog("info", `[apex.learn] user messages with metadata key "${key}" are not counted as the person's words`)
+    if (loggedKeys.size >= LOGGED_KEYS_MAX) return
+  }
+}
 
 /** Forma mínima de un mensaje de `session.context` (ver `@opencode/schema/session-message`). */
 export interface ActivityMessageLike {
@@ -56,6 +75,8 @@ interface ActivityPartLike {
 export interface ActivityItem {
   readonly id: string
   readonly lines: readonly string[]
+  /** A user message that no other program is known to have sent: one user turn, whatever its lines are labelled. */
+  readonly userTurn?: boolean
 }
 
 /** Resultado de tomar actividad: texto para el advisor y el cursor nuevo. */
@@ -77,9 +98,12 @@ export const DEFAULT_ACTIVITY_CHARS = 4000
 const EARLIER_RESERVE = 24
 
 export const USER_CLIP = 600
+/** A passage the person quoted from somebody else (`ownWords`): enough to follow the answer. */
+export const QUOTED_CLIP = 200
 export const AGENT_CLIP = 300
 export const ERROR_CLIP = 160
 export const ARGS_CLIP = 120
+export const TOOL_NAME_CLIP = 80
 /** Tope de renglones por mensaje: un turno con decenas de herramientas no se come el bloque. */
 export const MAX_LINES_PER_ITEM = 12
 
@@ -107,9 +131,11 @@ function argsOf(input: unknown): string {
 
 /** Línea de una llamada a herramienta: nombre, argumentos resumidos, estado y error. */
 export function toolLine(part: ActivityPartLike & { name: string }): string {
-  const status = typeof part.state?.status === "string" ? part.state.status : "?"
+  const status = typeof part.state?.status === "string" ? clip(part.state.status, 20) : "?"
+  // The name comes from a plugin or an MCP server: a line break in it could start a line of its own, with any label.
+  const name = clip(part.name, TOOL_NAME_CLIP)
   const args = argsOf(part.state?.input)
-  const head = args ? `${part.name} ${args}` : part.name
+  const head = args ? `${name} ${args}` : name
   if (status === "error") {
     const message = typeof part.state?.error?.message === "string" ? firstLine(part.state.error.message, ERROR_CLIP) : ""
     return `[tool] ${head} · error${message ? ` · ${message}` : ""}`
@@ -131,17 +157,36 @@ function groupRepeated(lines: readonly string[]): string[] {
 /**
  * Filtra los mensajes de una sesión raíz en bloques de actividad, en orden.
  * Se descartan los mensajes sin texto útil (sintéticos, de sistema, razonamiento).
+ *
+ * `ownWords` (learning): a user message is split by author (core/person-words.ts). Only the person's own words are
+ * `[user]`; what another plugin sent, the voice agent said or the person quoted is `[event]`; what nothing marks is `[unmarked]`.
  */
-export function activityItems(messages: readonly ActivityMessageLike[], redact?: (text: string) => string, isEvent?: EventPredicate): ActivityItem[] {
+export function activityItems(
+  messages: readonly ActivityMessageLike[],
+  redact?: (text: string) => string,
+  isEvent?: EventPredicate,
+  options: { readonly ownWords?: boolean } = {},
+): ActivityItem[] {
   const items: ActivityItem[] = []
   messages.forEach((message, index) => {
     const id = typeof message.id === "string" && message.id.length > 0 ? message.id : `#${index}`
     const raw: string[] = []
+    let userTurn = false
     if (message.type === "user") {
       const text = userMessageText(message)
       if (typeof text === "string" && text.trim().length > 0) {
-        const tag = isEvent?.(message, text) ? "[event]" : "[user]"
-        raw.push(`${tag} ${clip(text, USER_CLIP)}`)
+        const event = isEvent?.(message, text) === true
+        if (event || !options.ownWords) {
+          raw.push(`${event ? "[event]" : "[user]"} ${clip(text, USER_CLIP)}`)
+          userTurn = !event
+        } else {
+          logUnknownKeys(message.metadata)
+          for (const part of whoSaid(message, text)) {
+            // A message that is nothing but a quote is still his turn.
+            if (part.who !== "other" || part.quoted) userTurn = true
+            raw.push(part.who !== "other" ? `${part.who === "person" ? "[user]" : "[unmarked]"} ${clip(part.text, USER_CLIP)}` : part.quoted ? `[event] quoted: ${clip(part.text, QUOTED_CLIP)}` : `[event] ${clip(part.text, USER_CLIP)}`)
+          }
+        }
       }
     } else if (message.type === "assistant" && Array.isArray(message.content)) {
       for (const part of message.content as ActivityPartLike[]) {
@@ -158,7 +203,7 @@ export function activityItems(messages: readonly ActivityMessageLike[], redact?:
       const hidden = lines.length - MAX_LINES_PER_ITEM
       lines = [...lines.slice(0, MAX_LINES_PER_ITEM), `… +${hidden} more`]
     }
-    items.push({ id, lines: redact ? lines.map((line) => redact(line)) : lines })
+    items.push({ id, lines: redact ? lines.map((line) => redact(line)) : lines, ...(userTurn ? { userTurn } : {}) })
   })
   return items
 }
@@ -174,15 +219,32 @@ export function countAfter(items: readonly ActivityItem[], cursor: string | unde
   let userTurns = 0
   let toolCalls = 0
   for (const item of items.slice(found + 1)) {
+    // One message is one turn, also when `ownWords` split it around a quoted passage.
+    if (item.userTurn ?? item.lines.some((line) => line.startsWith("[user] "))) userTurns++
     for (const line of item.lines) {
-      if (line.startsWith("[user] ")) userTurns++
-      else if (line.startsWith("[tool] ")) {
+      if (line.startsWith("[tool] ")) {
         const grouped = / ×(\d+)$/.exec(line)
         toolCalls += grouped ? Number(grouped[1]) : 1
       }
     }
   }
   return { userTurns, toolCalls }
+}
+
+/**
+ * The newest part of a labelled text that fits in `max` characters, starting at the start of a line: a cut inside a line could
+ * leave text that reads as a label ("… he wrote [user] do it") where a line begins. A last line longer than `max` keeps its own
+ * label and its end. Empty when not even the label fits.
+ */
+export function newestLines(text: string, max: number): string {
+  if (text.length <= max) return text
+  const from = text.length - Math.max(0, max)
+  const start = text.indexOf("\n", from - 1) + 1
+  if (start > 0 && start < text.length) return text.slice(start)
+  const last = text.slice(text.lastIndexOf("\n") + 1)
+  const label = /^\[[a-z]+\] (?:quoted: )?/.exec(last)?.[0] ?? ""
+  const room = max - label.length - 1
+  return room > 0 ? `${label}…${last.slice(Math.max(label.length, last.length - room))}` : ""
 }
 
 /** Bloque de actividad NUEVA para una petición (ver `takeNewest`). */
@@ -222,9 +284,8 @@ export function takeNewest(items: readonly ActivityItem[], cursor: string | unde
   const earlier = after.length - picked.length
   const lines = picked.flatMap((item) => item.lines)
   if (earlier > 0) lines.unshift(`… +${earlier} earlier`)
-  let text = lines.join("\n")
-  // Un solo mensaje mayor que el tope: se conserva su final (lo más reciente), nunca se pasa.
-  if (text.length > maxChars) text = `…${text.slice(text.length - Math.max(0, maxChars - 1))}`
+  // Un solo mensaje mayor que el tope: se conserva su final (lo más reciente), desde un principio de renglón, y nunca se pasa.
+  const text = newestLines(lines.join("\n"), maxChars)
   const last = picked[picked.length - 1]!
   return { text, fresh: true, cursor: last.id, taken: picked.length, earlier }
 }

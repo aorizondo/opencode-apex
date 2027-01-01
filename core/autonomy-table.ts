@@ -43,11 +43,11 @@ export const AUTONOMY_TABLE: readonly AutonomyRow[] = [
   },
   {
     path: "advisor.learn.autoApply",
-    values: { manual: "off", supervised: "off", unattended: "wiki" },
+    values: { manual: "off", supervised: "off", unattended: "quoted" },
     ownKey: [],
     reason: {
-      en: "Off leaves every lesson waiting in /learn-pending. Wiki writes the clean ones, also what agents and tools showed, with a daily cap, and /learn-rollback undoes them. Quoted sits between two levels, so only its own key gives it.",
-      es: "Off deja cada lección esperando en /learn-pending. Wiki escribe las limpias, también lo que mostraron agentes y herramientas, con un tope diario, y /learn-rollback las deshace. Quoted queda entre dos niveles, así que solo lo da su propia clave.",
+      en: "Off leaves every lesson waiting in /learn-pending. Unattended gives quoted, as if the key were not written: wiki, which writes with a judge and nobody looking, is reached only by its own key.",
+      es: "Off deja cada lección esperando en /learn-pending. Unattended da quoted, como si la clave no estuviera escrita: wiki, que escribe con un juez y sin que nadie mire, solo se alcanza con su propia clave.",
     },
   },
   {
