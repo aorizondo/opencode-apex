@@ -30,7 +30,7 @@ export const EN = {
   canaryRun: "[apex · canary] The plugin does not start instances: they run outside the live server.\nFrom a terminal: {command}",
 
   noAgent: '[apex · swarm] No swarm agent named "{name}". Agents: {list}.',
-  permHead: "[apex · swarm] Permissions by agent. safe defaults: {state}. Order: your config → role lane → safe defaults → temp dir.",
+  permHead: "[apex · swarm] Permissions by agent. risk classes: {state}. Order: your config → role lane → risk classes → temp dir.",
   permNot: "Not included: OpenCode's built-in agent rules, 'Allow always' approvals, the guard (/apex-guard).",
   on: "ON",
   off: "off",
@@ -43,7 +43,7 @@ export const EN = {
   srcBlanket: "person (blanket {action})",
   srcLane: "role lane: {rule}",
   srcRole: "role policy",
-  srcSafe: "apex safe default: {rule}",
+  srcRisk: "apex risk class {id}: {rule}",
   srcTemp: "apex: OpenCode's temp dir",
 }
 
@@ -78,7 +78,7 @@ export const ES: Record<keyof typeof EN, string> = {
   canaryRun: "[apex · prueba de modelos] El plugin no arranca esos OpenCode: se ejecutan fuera del servidor en uso.\nDesde una terminal: {command}",
 
   noAgent: "[apex · enjambre] No hay ningún agente «{name}». Agentes: {list}.",
-  permHead: "[apex · enjambre] Permisos por agente. Permisos prudentes de serie: {state}. Orden: tu configuración → límites del papel → permisos prudentes → carpeta temporal.",
+  permHead: "[apex · enjambre] Permisos por agente. Clases de riesgo: {state}. Orden: tu configuración → límites del papel → clases de riesgo → carpeta temporal.",
   permNot: "No se incluyen: las reglas propias de los agentes de OpenCode, lo aprobado con «Permitir siempre» ni la guardia (/apex-guard).",
   on: "SÍ",
   off: "no",
@@ -91,6 +91,6 @@ export const ES: Record<keyof typeof EN, string> = {
   srcBlanket: "tú ({action} en general)",
   srcLane: "límites del papel: {rule}",
   srcRole: "norma del papel",
-  srcSafe: "permiso prudente de apex: {rule}",
+  srcRisk: "clase de riesgo {id} de apex: {rule}",
   srcTemp: "apex: carpeta temporal de OpenCode",
 }

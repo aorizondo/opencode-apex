@@ -14,6 +14,7 @@ export const EN = {
   "apex-memory-store": "Where apex memory lives: status, move to OpenCode's folder or back [status | move opencode|apex [--dry-run] | back | undo]",
   "apex-plan": "Show this task's plan [list | <id>] (list shows every plan on this machine)",
   "apex-plan-approve": "Approve the plan's pending steps in a form (uncheck any you do not want)",
+  "apex-risk": "Show what the risk classes in report mode would have asked [<class>]",
   "apex-swarm": "Show swarm figures, or what each agent may do [permissions | baseline <member> | canary <models…>]",
   "apex-tour": "Take a tour of apex: what it did for you, live demos, what is new [redact]",
   "browser-target":
@@ -44,6 +45,7 @@ export const ES: Record<CommandName, string> = {
   "apex-memory-store": "Dónde está la memoria de apex: verlo, llevarla a la carpeta de OpenCode o traerla de vuelta [status | move opencode|apex [--dry-run] | back | undo]",
   "apex-plan": "Muestra el plan de esta tarea [list | <id>] (list enseña todos los planes de este equipo)",
   "apex-plan-approve": "Aprueba en un formulario los pasos pendientes del plan (desmarca los que no quieras)",
+  "apex-risk": "Muestra lo que habrían preguntado las clases de riesgo en modo informe [<clase>]",
   "apex-swarm": "Muestra las cifras del enjambre o lo que puede hacer cada agente [permissions | baseline <miembro> | canary <modelos…>]",
   "apex-tour": "Recorre apex: lo que ha hecho por ti, demostraciones en vivo y novedades [redact]",
   "browser-target":

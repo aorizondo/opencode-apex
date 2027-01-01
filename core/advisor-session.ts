@@ -40,8 +40,11 @@ import {
   type TargetDescription,
 } from "./process-context.js"
 
+/** `defer`: the advisor does not decide; the request stays at `ask` and the person answers. */
+export type AdvisorVerdict = "allow" | "deny" | "defer"
+
 export interface AdvisorDecision {
-  readonly decision: "allow" | "deny"
+  readonly decision: AdvisorVerdict
   readonly reason?: string
 }
 
@@ -63,6 +66,8 @@ export interface AdvisorRequest {
    * ausente si el comando no mata ningún proceso.
    */
   readonly processes?: string
+  /** Line for `{{risk}}`: the class that raised the request and how to judge it (core/risk-mark.ts). Absent: no class. */
+  readonly risk?: string
   /** Bloque `{{conversation}}` ya calculado (ver `buildConversationContext`). */
   readonly conversation?: string
   /** Bloque `{{activity}}` ya calculado (ver `takeRootActivity`): actividad nueva del árbol. */
@@ -345,7 +350,7 @@ export async function markAdvisorSessionRead(ctx: Plugin.Context, sessionID: str
 }
 
 /** Llamado por la herramienta del advisor para resolver una decisión pendiente. */
-export function resolvePendingDecision(requestID: string, decision: "allow" | "deny", reason?: string): boolean {
+export function resolvePendingDecision(requestID: string, decision: AdvisorVerdict, reason?: string): boolean {
   const resolver = pending.get(requestID)
   if (!resolver) return false
   pending.delete(requestID)
@@ -564,6 +569,7 @@ export function renderAdvisorRequest(template: string, input: AdvisorRequest, re
   if (input.processes && !template.includes("{{processes}}")) template = `${template}\n\n{{processes}}`
   if (input.conversation && !template.includes("{{conversation}}")) template = `${template}\n\n{{conversation}}`
   if (input.activity && !template.includes("{{activity}}")) template = `${template}\n\n{{activity}}`
+  if (input.risk && !template.includes("{{risk}}")) template = `${template}\n\n{{risk}}`
   const enforcement = input.decisive
     ? "Decision APPLIED automatically."
     : "Decision shown to the user, who decides."
@@ -576,6 +582,7 @@ export function renderAdvisorRequest(template: string, input: AdvisorRequest, re
     .replace(/\{\{agent\}\}/g, input.agent ?? "default")
     .replace(/\{\{enforcement\}\}/g, enforcement)
     .replace(/\{\{processes\}\}/g, input.processes ?? "")
+    .replace(/\{\{risk\}\}/g, () => input.risk ?? "")
     .replace(/\{\{conversation\}\}/g, input.conversation ?? "")
     .replace(/\{\{activity\}\}/g, input.activity ?? "")
     .replace(/\{\{metadata\.([^}]+)\}\}/g, (_m, path: string) => {

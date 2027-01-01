@@ -65,6 +65,7 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["swarm.autoAllow", "permissions"],
   ["swarm.strictLanes", "permissions"],
   ["swarm.safeDefaults", "permissions"],
+  ["risk.", "permissions"],
   ["swarm.", "swarm"],
   ["guard.", "permissions"],
   ["grants.", "permissions"],
@@ -160,7 +161,7 @@ export const LONG_TEXT_KEYS: ReadonlySet<string> = new Set([
 
 /** Keys whose value is structured JSON (objects, or lists of objects): edited in a multi-line code field that checks the JSON. */
 export const JSON_KEYS: ReadonlySet<string> = new Set([
-  "agents", "swarm.agents", "guard.agents", "grants.allow", "memory.sources", "voice.call.tools.custom", "voice.call.session",
+  "agents", "swarm.agents", "guard.agents", "risk.classes", "grants.allow", "memory.sources", "voice.call.tools.custom", "voice.call.session",
   "advisor.related.groups", "advisor.related.extractors", "voice.tts.voices", "voice.tts.speeds",
 ])
 

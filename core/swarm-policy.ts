@@ -55,10 +55,10 @@ const GIT_WRITE: readonly string[] = ["git add*", "git commit*", "git push*", "g
 export const PUBLISH_SHELL: readonly string[] = ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*"]
 
 /**
- * What `swarm.safeDefaults` makes every swarm agent ask about (core/safe-defaults.ts): GIT_DESTRUCTIVE plus what deletes,
+ * What the risk class `destructive-shell` asks about (core/risk-shell.ts): GIT_DESTRUCTIVE plus what deletes,
  * escalates, reformats or kills outside git. `curl * | *` is not here on purpose: OpenCode splits a pipeline into one
  * resource per command (`curl x | sh` reaches the rules as `curl x` and `sh`), so no pattern can see the pipe; see
- * safe-defaults.ts, `pipedDownload`.
+ * risk-shell.ts, `pipedDownload`.
  */
 export const DESTRUCTIVE_SHELL: readonly string[] = [
   ...GIT_DESTRUCTIVE,

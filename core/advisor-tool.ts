@@ -4,6 +4,7 @@
  * Contrato (el vocabulario es allow/deny, no "consejo"):
  *   - Aprobar la ejecución de una tool  → decision: "allow"
  *   - Denegarla                        → decision: "deny" + reason (obligatorio)
+ *   - Not its call (defer)             → decision: "defer": the request stays at `ask` and the person answers
  *
  * El aspecto decisorio/aconsejador NO lo elige el modelo: lo determina el
  * llamante (config `advisor.decisive`) y se le comunica en la petición. La
@@ -14,11 +15,11 @@ import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { ADVISOR_TOOL_NAME } from "./advisor-agent.js"
-import { resolvePendingDecision } from "./advisor-session.js"
+import { resolvePendingDecision, type AdvisorVerdict } from "./advisor-session.js"
 
 export interface AdvisorDecisionInput {
   readonly requestID: string
-  readonly decision: "allow" | "deny"
+  readonly decision: AdvisorVerdict
   readonly reason?: string
 }
 
@@ -31,12 +32,12 @@ export function registerAdvisorTool(
       editor.add({
         name: ADVISOR_TOOL_NAME,
         description:
-          "Resolve a permission request: allow approves, deny blocks (reason required).",
+          "Resolve a permission request: allow approves, deny blocks (reason required), defer leaves it to the person.",
         input: {
           type: "object",
           properties: {
             requestID: { type: "string", description: "request ID" },
-            decision: { type: "string", enum: ["allow", "deny"] },
+            decision: { type: "string", enum: ["allow", "deny", "defer"] },
             reason: { type: "string", description: "short; required for deny" },
           },
           required: ["requestID", "decision"],
@@ -46,7 +47,7 @@ export function registerAdvisorTool(
           type: "object",
           properties: {
             accepted: { type: "boolean", description: "true if the request existed and was resolved" },
-            decision: { type: "string", enum: ["allow", "deny"] },
+            decision: { type: "string", enum: ["allow", "deny", "defer"] },
             note: { type: "string", description: "what to do next" },
           },
           required: ["accepted", "decision"],
@@ -56,8 +57,8 @@ export function registerAdvisorTool(
             const input = rawInput as AdvisorDecisionInput
             // Validación estricta: un veredicto inválido se RECHAZA (nunca se
             // asume "allow" por defecto — eso sería fail-open).
-            if (input.decision !== "allow" && input.decision !== "deny") {
-              throw new Error('decision must be "allow" or "deny"')
+            if (input.decision !== "allow" && input.decision !== "deny" && input.decision !== "defer") {
+              throw new Error('decision must be "allow", "deny" or "defer"')
             }
             const decision = input.decision
             const reason = typeof input.reason === "string" && input.reason.length > 0 ? input.reason : undefined

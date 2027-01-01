@@ -6,6 +6,14 @@ import { ADVISOR_AGENT_ID } from "./advisor-agent.js"
 import { LIBRARIAN_AGENT_ID } from "./learn-librarian.js"
 import { decide, ruleLabel, type GuardConfigShape, type GuardEffect } from "./guard.js"
 
+/**
+ * The agents whose built-in `deny` no permission of OpenCode's config can lift: by the guard when it enforces, by the hook below
+ * when it does not. Only an `allow` that the person writes for them in `guard.agents.<id>` opens an action, and the risk classes
+ * do not look at it then. Only these may be exempt from the risk classes (core/risk-classes.ts). apex-runner and apex-call have no such
+ * lock: their `deny *` is an agent rule, and a global `shell: allow` of the person comes after it and wins.
+ */
+export const LOCKED_AGENT_IDS: readonly string[] = [ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID]
+
 interface LockEvent {
   readonly agent?: string
   readonly action: string
@@ -34,14 +42,14 @@ export function registerHelperLock(ctx: Plugin.Context, config: GuardConfigShape
       mode: "enforce",
       fallback: "keep",
       keep: 1,
-      agents: Object.fromEntries([ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID].map((agent) => [agent, config.agents[agent] ?? []])),
+      agents: Object.fromEntries(LOCKED_AGENT_IDS.map((agent) => [agent, config.agents[agent] ?? []])),
     }
     yield* Effect.logInfo(`[apex.guard] guard not enforcing: advisor and librarian locked by their built-in rules`)
     yield* ctx.permission.hook("evaluate", (event) =>
       Effect.sync(() => {
         try {
           const e = event as unknown as LockEvent
-          if (e.effect === "deny" || (e.agent !== ADVISOR_AGENT_ID && e.agent !== LIBRARIAN_AGENT_ID)) return
+          if (e.effect === "deny" || !e.agent || !LOCKED_AGENT_IDS.includes(e.agent)) return
           const verdict = decide(locked, { agent: e.agent, action: e.action, resources: e.resources, incoming: e.effect, opaque: false }, { projectDir, home })
           if (verdict.effect !== "deny") return
           e.effect = "deny"

@@ -248,37 +248,82 @@ Order of the hooks: swarm, then [guard](GUARD.md), then [advisor](ADVISOR.md). T
 `swarm.strictLanes` tightens two lanes further: `oracle` loses the web, so external research goes through `researcher`, and the
 `git-ops` shell is limited to `git`, `gh`, package-registry queries and inspection commands. Destructive git still asks.
 
-### Safe defaults
+### Risk classes
 
-`swarm.safeDefaults` ships the permissions a careful person tunes by hand in `opencode.json`. One switch, **global or personal
-config only**: a repository's config can neither turn it on nor off. For every swarm agent it only ever raises `allow` to `ask`; it
-never lowers a rule, and a `deny` or `ask` of yours is left as it is:
+Some calls ask even when OpenCode would allow them. Each kind of call is a **risk class**. The classes apply to **every agent**, also
+one a repository defines, and work with `modules.swarm` off. Only the advisor and the librarian are left out: apex denies them
+everything outside their job, also with the [guard](GUARD.md) off. No permission in `opencode.json` changes that; only an `allow` you
+write for them in `guard.agents` opens that action, and then no class checks it. Apex's other helpers (`apex-runner`,
+`apex-call`) are judged like any agent. A class only ever raises `allow` to `ask`: it never lowers a rule, and a `deny` or `ask` of yours
+keeps its effect. The prompt names the class: `[apex · risk destructive-shell] this command destroys or stops something`.
 
-| What | Asks | Free |
+| Class | What | Default |
 | --- | --- | --- |
-| `external_directory` | any path outside the project | OpenCode's temp dir (`<tmp>/opencode`, [core/temp-access.ts](../core/temp-access.ts)) |
-| Shell | `rm -rf`, `-fr`, `-r`, `-R`, `sudo`, `chmod -R`, `chown`, `dd`, `mkfs`, `git push --force`, `reset --hard`, `clean`, `rebase`, `branch -D`, `npm`/`pnpm`/`yarn`/`bun publish`, `docker system prune`, `kill`, `pkill`, and a **download run by an interpreter** | everything else |
-| MCP tool | one whose name has a writing verb (`send`, `create`, `update`, `delete`, `edit`, `archive`, `move`, `set`, `mark`, `invite`…), or no known verb | one with only reading verbs (`get`, `list`, `search`, `read`, `find`, `fetch`, `view`, `describe`, `status`…) |
+| `destructive-shell` | `rm -rf`, `-fr`, `-r`, `-R`, `sudo` (and `doas`, `pkexec`, `su`, `runuser`), `chmod -R`, `chown`, `dd`, `mkfs`, `git push --force`, `reset --hard`, `clean`, `rebase`, `branch -D`, `npm`/`pnpm`/`yarn`/`bun publish`, `docker system prune`, `kill`, `pkill` | asks |
+| `remote-code` | a download run by an interpreter (`curl x \| sh`) | asks |
+| `outside-project` | `external_directory` outside the project; OpenCode's temp dir (`<tmp>/opencode`, [core/temp-access.ts](../core/temp-access.ts)) is free | asks |
+| `mcp-write` | an MCP tool whose name has a writing verb (`send`, `create`, `update`, `delete`, `edit`, `archive`, `move`, `set`, `mark`, `invite`…) | asks |
+| `mcp-unknown` | an MCP tool with no known verb. One with only reading verbs (`get`, `list`, `search`, `read`, `find`, `fetch`, `view`, `describe`, `status`…) is free | asks |
+| `publish-push` | `git push`, package, image and release publishing, `gh pr create` and `merge`, `artifact_publish` | only reports |
+| `deploy` | `vercel`, `wrangler deploy`, `kubectl apply`, `helm upgrade`, `terraform apply`, `npm run deploy`, `gh workflow run`… | only reports |
+| `upload-exfil` | `curl` and `wget` with a body or a write method, `scp`, `rsync` to a host, cloud storage uploads, `webfetch` with POST, PUT, PATCH or DELETE. Requests to localhost are free | only reports |
+| `credentials` | reading `.env`, private keys, `~/.ssh`, cloud and registry logins; `env`, `gh auth token`, secret stores | only reports |
+| `external-messaging` | MCP tools that send, reply, post, invite or pay; `gh issue comment`, `mail` | only reports |
+| `opaque-shell` | a command OpenCode could not parse | only reports |
+
+**Who answers.** The ask goes to the [advisor](ADVISOR.md) first, whatever `advisor.actions` says, and to you when it defers, does not
+answer or is off. An ask that comes from your own rule or from OpenCode still follows `advisor.actions`, unless it falls in a class set to `person`.
+For `publish-push`, `deploy`, `upload-exfil`, `credentials` and `external-messaging`, what the advisor allows is for that one call: it
+makes no grant and the next one is judged again.
+
+**Report mode.** The six newer classes change nothing. They only count what they would have asked, and `/apex-risk` shows it
+(`/apex-risk deploy` for one class). The rows are in `<state>/opencode/apex/risk/<class>.jsonl`, about the last 2,000 per class: time, class, agent,
+action and a fixed label such as `ask shell git push`. Never the command, the path, the address or the input. They do not start
+asking by themselves: you decide, per class.
+
+**Change a class** in your global or personal config. A repository's config cannot:
+
+```jsonc
+{ "risk": { "classes": { "publish-push": "advisor", "external-messaging": "person", "credentials": "off" } } }
+```
+
+`advisor`: asks, the advisor first. `person`: asks, only you answer: not the advisor, nor a [grant](GRANTS.md) it made, nor the
+`grants` profile, nor apex's temp dir rule, nor the guard's leave to stop a process the task started; an `allow` you wrote in `guard.agents` does
+count as your answer. Only your own approval of that very command or folder is [remembered](GRANTS.md#what-can-be-remembered). That holds too for a call
+that OpenCode or a rule of yours already asked about. `off`: neither asks nor reports. A name that is no class is ignored, with a log line.
 
 How the cases are seen:
 
 - **Compound commands.** OpenCode's scanner splits a command line into one resource per command: `a && rm -rf b` reaches the rules as
-  `a` and `rm -rf b`, so the destructive pattern matches. `FOO=1 rm -rf x`, `nohup`, `xargs`, `time` and the body of `sh -c '…'` are
-  looked through.
+  `a` and `rm -rf b`, so the destructive pattern matches. Each one is read as a shell reads it: quotes and escapes are resolved
+  (`"rm" -rf x`, `r\m -rf x`), git's own options are skipped (`git -c k=v push --force`), and `FOO=1`, `env`, `nohup`, `nice`,
+  `time`, `timeout`, `xargs`, `sudo`, `doas`, `pkexec`, `su -c`, `runuser`, `busybox`, `eval`, `find -exec`, `$(…)` and the body of `sh -c '…'` are looked through.
+  A program counts by its name in any folder (`/opt/homebrew/bin/rm`, `./rm`). Text that only mentions a command (`echo "rm -rf x"`,
+  a commit message, `git log --grep`) is free, except a few that already asked in 2.5.5 (`rm "a -r b"`). A command longer than 64 KB is
+  not read: it asks. Not seen: a command built from a variable, brace expansion, an alias or a script file. The classes catch mistakes; they are not a sandbox.
 - **`curl x | sh`** cannot be matched by a pattern, because a pipeline is split too. The call as a whole is checked instead: a
-  downloader (`curl`, `wget`) plus an interpreter that reads stdin (`sh`, `bash`, `zsh`, `python -`, `node`…) in the same call asks,
-  and so does `eval "$(curl …)"` or `bash <(curl …)`. A plain `curl url` or `bash script.sh` is free.
+  downloader (`curl`, `wget`) plus an interpreter that reads stdin (`sh -e`, `bash -s`, `python -`, `node`…) in the same call asks,
+  and so does `eval "$(curl …)"`, `bash <(curl …)` or `bash -c "curl … | sh"`. A plain `curl url` or `bash script.sh` is free.
 - **MCP tools.** OpenCode does not hand the tool's annotations (`readOnlyHint`, `destructiveHint`) to plugins, so the verb in the
   name decides, and a writing verb anywhere in the name wins (`mark_read` writes). The permission action is `<server>_<tool>` with
   resource `*`; a call from inside Code Mode asks for exactly the same. apex's own MCP servers (`apex`, `ast-grep`,
   `credential-use`) are left to you.
-- **Your rule wins.** A rule you wrote in your global OpenCode config (`opencode.json`, `OPENCODE_CONFIG`,
+- **Your `allow` wins.** An `allow` you wrote in your global OpenCode config (`opencode.json`, `OPENCODE_CONFIG`,
   `OPENCODE_CONFIG_CONTENT`, the managed config) that is aimed at the thing (`"rm -rf node_modules": "allow"`,
-  `docs_*: "allow"`, `external_directory: {"/home/me/shared/**": "allow"}`) beats the default, for `allow`, `ask` and `deny` alike. A
-  blanket `shell: allow` or `"*": allow` does not count: tempering that is what the switch is for. A repository's `opencode.json`
-  never counts. Not seen: approvals saved with "Allow always" (they ask again) and the frontmatter of `agents/*.md`.
-- An `ask` goes to the [advisor](ADVISOR.md) first, and to you when it does not decide. With `advisor.actions` set (below), the
-  advisor judges only those actions, so an MCP ask goes straight to you.
+  `docs_*: "allow"`, `external_directory: {"/home/me/shared/**": "allow"}`) beats the default. Your own `ask`
+  or `deny` stays as it is; if something read later lifted it (a repository's `opencode.json`), the class asks. A blanket
+  `shell: allow`, `webfetch: allow` or `"*": allow` does not count: tempering that is what the switch is for. For a line OpenCode could not
+  parse, only a rule with exactly that text counts, not `git *`. A repository's `opencode.json` never
+  counts. Not seen: approvals saved with "Allow always" (they ask again) and the frontmatter of `agents/*.md`.
+- **If a check fails** with an error, the call asks when a class that asks covers that kind of call: a shell command, a path outside the
+  project, a file read or edit, a `webfetch`, `artifact_publish` or an MCP tool.
+- **With nobody to ask** (automations and other unattended sessions), OpenCode turns an ask into a deny. Allow by name, in your global
+  config, what such a session must do.
+
+### Safe defaults
+
+`swarm.safeDefaults` is one switch for the five classes that ask by default, **global or personal config only**. Off, they stop asking,
+except those you set in `risk.classes`; the report of the newer ones goes on.
 
 The switch also fills in, **only for the keys you did not set**: `swarm.strictLanes` counts as `true` (unless your own global config
 says `false`), `advisor.timeoutMs` 45000, `advisor.conversationMessages` 5, and `advisor.actions`

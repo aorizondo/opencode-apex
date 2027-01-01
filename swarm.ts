@@ -60,17 +60,16 @@ import {
 } from "./core/model-tiers.js"
 import { loadPackagedSkills, skippedApexSkills } from "./core/skills.js"
 import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
-import { createSafeDefaults, mcpNamespace, type SafeDefaults } from "./core/safe-defaults.js"
-import { NO_PERSON_RULES, type PersonRules } from "./core/person-rules.js"
+import type { RiskRuntime } from "./core/risk-classes.js"
+import { NO_PERSON_RULES } from "./core/person-rules.js"
 import { opencodeTempDir } from "./core/temp-access.js"
-import { hostHas, isolate } from "./core/compat.js"
+import { isolate } from "./core/compat.js"
 import { resolveFanout, type FanoutConfig } from "./core/fanout-core.js"
 import { registerFanout } from "./core/fanout.js"
 import { permissionReport } from "./core/permission-report.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
-import { notePermissionReason } from "./core/permission-record.js"
 import { advisorCandidates, providerOf, specIsTiered } from "./core/advisor-failover.js"
 import { hiddenSessionModel } from "./core/hidden-agent.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
@@ -128,7 +127,7 @@ export interface SwarmConfig {
   readonly autoAllow?: boolean
   /** Carriles estrictos (por defecto no): oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección. */
   readonly strictLanes?: boolean
-  /** Safe defaults (core/safe-defaults.ts): external_directory, destructive shell and MCP writers ask. Opt-in in 2.4.8. */
+  /** Turns the older risk classes on (core/risk-classes.ts) and fills in settings (core/safe-defaults.ts). Read by index.ts. */
   readonly safeDefaults?: boolean
   /**
    * OpenCode's `compaction` agent (the one that writes the summaries OpenCode itself decides on) runs on the `fast` tier, unless
@@ -429,31 +428,6 @@ export function applyRolePolicy(
   return before
 }
 
-/**
- * `swarm.safeDefaults`: raises an `allow` to `ask` for what the safe defaults list (core/safe-defaults.ts). Runs after the
- * role policy, so an `autoAllow` lift cannot undo it, and never lowers anything. Returns the effect it replaced, or null.
- */
-export function applySafeDefaults(event: PermissionEvent, safe: SafeDefaults): GuardEffect | null {
-  const resources = event.resources ?? []
-  const verdict = safe.decide({ agent: event.agent, action: event.action, resources, incoming: event.effect })
-  if (!verdict) return null
-  const before = event.effect
-  event.effect = verdict.effect
-  if (verdict.effect === "ask") notePermissionReason(event, "safe-default")
-  recordDecision({
-    at: Date.now(),
-    agent: event.agent ?? "(no agent)",
-    action: event.action,
-    resources,
-    incoming: before,
-    effect: verdict.effect,
-    applied: verdict.effect,
-    reason: verdict.reason,
-    rule: `swarm: ${verdict.rule}`,
-  })
-  return before
-}
-
 /** Valida una lista de candidatos contra el catálogo; devuelve los errores. */
 export function validateCandidates(tier: string, list: readonly string[], catalog: Catalog): string[] {
   if (!TIERS.includes(tier as Tier)) return [`unknown tier "${tier}" (use ${TIERS.join(", ")})`]
@@ -523,8 +497,8 @@ export function register(
     planProjectDir?: boolean
     /** `advisor.model` y `advisor.librarian.model` (la configuración cruda): su mantenimiento va con el del enjambre. */
     technical?: { advisor?: string | readonly string[]; librarian?: string | readonly string[] }
-    /** Safe defaults: the rules the person wrote in their own config, and the MCP servers apex itself injects. */
-    safe?: { person?: PersonRules; ownServers?: readonly string[] }
+    /** The risk classes (core/risk-classes.ts), only for `/apex-swarm permissions`: their hook is registered by index.ts. */
+    risk?: RiskRuntime
   },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
@@ -652,29 +626,11 @@ export function register(
     const allPolicies = rolePolicies(projectDir, { planProjectDir: options.planProjectDir ?? true, strictLanes: config.strictLanes ?? false })
     const policies = Object.fromEntries(roles.map((role) => [role.id, allPolicies[role.id] ?? []]))
     const policyOptions = { projectDir, home: homedir(), autoAllow: config.autoAllow ?? true }
-    // Safe defaults. The MCP servers are read from the transform each time the MCP config is rebuilt (the same place
-    // extras.ts sees the person's own servers), so a server added later is covered.
-    let mcpServers: readonly string[] = []
-    if (config.safeDefaults && hostHas(ctx, "mcp.transform")) {
-      yield* ctx.mcp.transform((editor) => {
-        mcpServers = editor.list().map(([name]) => mcpNamespace(name))
-      })
-    }
-    const safe = config.safeDefaults
-      ? createSafeDefaults({
-          roles: new Set(Object.keys(policies)),
-          person: options.safe?.person ?? NO_PERSON_RULES,
-          servers: () => mcpServers,
-          ownServers: options.safe?.ownServers ?? [],
-          tempDir: opencodeTempDir(),
-        })
-      : undefined
     // Envuelto como en guard.ts: un fallo aquí no debe cortar los hooks de detrás.
     yield* ctx.permission.hook("evaluate", (event) =>
       Effect.sync(() => {
         try {
           applyRolePolicy(event as unknown as PermissionEvent, policies, policyOptions)
-          if (safe) applySafeDefaults(event as unknown as PermissionEvent, safe)
         } catch (error) {
           console.error(`[apex.swarm] permission evaluation failed, left as it was: ${String(error)}`)
         }
@@ -1097,7 +1053,7 @@ export function register(
             const argument = typeof input.prompt === "string" ? input.prompt : String((input.prompt as { text?: unknown } | undefined)?.text ?? "")
             const text = yield* Effect.sync(() => speaking(ctx, sessionID, () =>
               /^\s*permissions\b/.test(argument)
-                ? permissionReport({ policies, safe, person: options.safe?.person ?? NO_PERSON_RULES, servers: mcpServers, projectDir, home: homedir(), autoAllow: policyOptions.autoAllow, tempDir: opencodeTempDir() }, argument)
+                ? permissionReport({ policies, risk: options.risk?.engine, person: options.risk?.person ?? NO_PERSON_RULES, servers: options.risk?.servers() ?? [], projectDir, home: homedir(), autoAllow: policyOptions.autoAllow, tempDir: opencodeTempDir() }, argument)
                 : swarmCommand(argument, sharedLedgerCache(), Date.now()),
             ))
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
