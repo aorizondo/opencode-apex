@@ -3,7 +3,7 @@
  * daemon's one call (daemon/call.ts): this module gives it a microphone and a socket that are really a page, and serves that page.
  *
  *   plugin  → `begin`: a link with a random token, good for one page, for two minutes.
- *   page    → GET <link> (the page), GET <link>/down (SSE: what the call sends, and its state), POST <link>/up (the voice server's events
+ *   page    → GET <link> (the page; once more as <link>?window when its Start button moves the call to a small window), GET <link>/down (SSE: what the call sends, and its state), POST <link>/up (the voice server's events
  *             and what the person presses), POST <link>/offer (its WebRTC offer; the reply is the answer).
  *   daemon  → the OpenCode server brokers the offer (core/voice/web-broker.ts). The audio goes from the browser to the voice server.
  *
@@ -92,6 +92,8 @@ interface WebCall {
   /** The random name of the one page that opened the link. */
   page?: string
   stage: "page" | "mic" | "call"
+  /** Which of the two took the line after Start: the small window, or the page again because the window never came. The first one keeps it. */
+  side?: "window" | "page"
   /** The call manager took it. */
   started: boolean
   polledAt: number
@@ -183,11 +185,12 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
 
   function tell(call: WebCall, snapshot: CallSnapshot): void {
     const { elapsedMs, ...rest } = snapshot
-    const { phase, muted, micSilent, heard, said } = rest
-    const what = JSON.stringify({ phase, muted, micSilent, heard, said, running: elapsedMs > 0, mutes: call.mutes })
+    const { phase, muted, micSilent, heard, said, idle } = rest
+    // The page counts the seconds left by itself.
+    const what = JSON.stringify({ phase, muted, micSilent, heard, said, idle: idle && [idle.last, idle.work], running: elapsedMs > 0, mutes: call.mutes })
     if (what === call.told) return
     call.told = what
-    push(call, { t: "state", k: call.mutes, s: { phase, muted, micSilent, heard, said, elapsedMs } })
+    push(call, { t: "state", k: call.mutes, s: { phase, muted, micSilent, heard, said, idle, elapsedMs } })
   }
 
   const waiting = (call: WebCall): CallSnapshot => ({ phase: "connecting", muted: false, elapsedMs: 0, heard: "", said: "", model: call.target.name, ...(call.stage === "call" ? {} : { stage: call.stage }) })
@@ -306,6 +309,8 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
       if (part.mic) call.onFrame?.(FRAME)
     } else if (typeof part.mute === "boolean") {
       if (call.started && deps.manager().mute(part.mute) && typeof part.k === "number") call.mutes = part.k
+    } else if (part.keep === true) {
+      if (call.started) deps.manager().keep()
     } else if (part.hangup === true) end(call)
     else if (part.lost === true) call.handlers?.close({ code: 1006 })
     else if (part.bye === true) end(call, GONE)
@@ -367,7 +372,10 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
       if (request.method !== "GET") return reply(405)
       // One page per link: a reloaded one, a second one, one that is over and one that never was read the same. Not a 404: the service worker
       // of OpenCode's web app, on the same address, turns the 404 of a page into the app.
-      if (!call || call.ended || call.page !== undefined) return page(ours ? 410 : 404, (nonce) => invalidPage(lang, nonce))
+      // The exception is the small window its Start button opens: the same page under the same name, before the call begins (daemon/call-page.ts).
+      // A proxy may write the query its own way (`?window=`, one more parameter).
+      const moving = call?.stage === "mic" && call.side === undefined && new URLSearchParams((request.url ?? "").split("?")[1] ?? "").has("window")
+      if (!call || call.ended || (call.page !== undefined && !moving)) return page(ours ? 410 : 404, (nonce) => invalidPage(lang, nonce))
       return page(200, (nonce) => callPage(call.request.lang, nonce))
     }
     if (!call) return reply(404)
@@ -384,7 +392,11 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
         call.openedAt = call.heardAt = now()
         tell(call, waiting(call))
       }
-      return call.page === name ? down(call, request, response) : reply(409)
+      if (call.page !== name) return reply(409)
+      const asks = request.headers["x-apex-window"]
+      const side = asks === "join" ? "window" : asks === "back" ? "page" : undefined
+      if (side !== undefined && side !== (call.side ??= side)) return reply(409)
+      return down(call, request, response)
     }
     if (call.page !== name) return reply(409)
     call.heardAt = now()
@@ -404,6 +416,11 @@ export function createWebCalls(deps: WebCallDeps): WebCalls {
       if (Buffer.byteLength(sdp) > MAX_OFFER) return reply(413)
       if (call.stage !== "mic" || call.ended) return reply(409, { code: "rtc", error: FAILS.rtc!.text })
       return reply(200, await offer(call, sdp))
+    }
+    // The page whose small window closed before it came. Apart from the batches: the window counts its own. One that did come says its own goodbye.
+    if (body.bye === true) {
+      if (call.side !== "window") end(call, GONE)
+      return reply(200, { ok: true })
     }
     if (typeof body.n !== "number" || !Array.isArray(body.parts) || body.parts.length > MAX_PARTS) return reply(400)
     // Sent again because its reply was lost: taken once.

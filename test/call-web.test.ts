@@ -63,6 +63,7 @@ function page(url: string) {
   let batch = 0
   let stop = new AbortController()
   const headers = (extra: Obj = {}) => ({ "content-type": "application/json", origin, "x-apex-page": name, ...extra })
+  let side = ""
   const send = (path: string, body: unknown, extra: Obj = {}) => fetch(url + path, { method: "POST", headers: headers(extra), body: typeof body === "string" ? body : JSON.stringify(body) })
   return {
     got,
@@ -72,7 +73,7 @@ function page(url: string) {
     end: () => got.find((m) => m.t === "end")?.s as Obj | undefined,
     async down(last = 0): Promise<number> {
       stop = new AbortController()
-      const res = await fetch(`${url}/down`, { headers: { "x-apex-page": name, "x-apex-last": String(last) }, signal: stop.signal })
+      const res = await fetch(`${url}/down`, { headers: { "x-apex-page": name, "x-apex-last": String(last), ...(side ? { "x-apex-window": side } : {}) }, signal: stop.signal })
       if (!res.ok) return res.status
       void (async () => {
         let rest = ""
@@ -87,6 +88,9 @@ function page(url: string) {
       })().catch(() => undefined)
       return res.status
     },
+    /** The line again, as the small window (join) or as the page whose window did not come (back). */
+    from: (which: "join" | "back") => ((side = which), undefined),
+    bye: () => send("/up", { bye: true }),
     cut: () => stop.abort(),
     up: (...parts: Obj[]) => send("/up", { n: ++batch, parts }),
     again: (...parts: Obj[]) => send("/up", { n: batch, parts }),
@@ -328,6 +332,172 @@ console.log("every way it ends")
     check("and it hangs up at the limit", (await until(() => p.end()?.errorCode === "silence")) && p.sent().every((m) => m.type === "session.close"), p.sent())
     w.web.close()
   }
+}
+
+console.log("nobody talks: it is shown twice before it hangs up")
+{
+  const idle = (p: Page) => p.states().at(-1)?.idle as { last: boolean; work: boolean; leftMs: number } | undefined
+  /** Time passes, and the plugin asks for the state as it always does. */
+  const jump = (w: ReturnType<typeof world>, ms: number): void => {
+    w.clock.skew += ms
+    w.manager.state()
+  }
+  const settings = { config: { silenceMs: 30_000, workMs: 300_000 }, limits: { quietMs: 1e9 } }
+  {
+    const w = world(settings)
+    const p = await listening(w)
+    jump(w, 29_000)
+    await wait(60)
+    check("before the limit, nothing", idle(p) === undefined && w.manager.active())
+    jump(w, 1_500)
+    check("at silenceSeconds: are you there?", (await until(() => idle(p)?.last === false)) && idle(p)!.work === false && idle(p)!.leftMs > 40_000, idle(p))
+    check("the window of OpenCode sees it too", (await w.post("state")).snapshot.idle?.last === false)
+    jump(w, 29_000)
+    await wait(60)
+    check("still the same question until the same time has passed", idle(p)?.last === false && w.manager.active())
+    jump(w, 1_500)
+    check("then the countdown, of 15 s", (await until(() => idle(p)?.last === true)) && idle(p)!.leftMs > 14_000 && idle(p)!.leftMs <= 15_000, idle(p))
+    jump(w, 13_000)
+    await wait(60)
+    const left = (await w.post("state")).snapshot.idle?.leftMs as number
+    check("it counts down and the call is still on", w.manager.active() && left > 0 && left < 2_500, left)
+    jump(w, 2_500)
+    check("and it hangs up, saying why to both", (await until(() => p.end()?.errorCode === "silence")) && (await w.post("state")).snapshot.errorCode === "silence" && (await w.post("state")).snapshot.idle === undefined, p.end())
+    check("nothing was sent to be said", p.sent().every((m) => m.type === "session.close"), p.sent())
+    w.web.close()
+  }
+  for (const [name, reset] of [
+    ["speech", (_w: ReturnType<typeof world>, p: Page) => p.event({ type: "session.input_transcript.delta", delta: "Sí, aquí" })],
+    ["the button of the page", (_w: ReturnType<typeof world>, p: Page) => p.up({ keep: true })],
+    ["the button of OpenCode", (w: ReturnType<typeof world>, _p: Page) => w.post("keep")],
+  ] as const) {
+    const w = world(settings)
+    const p = await listening(w)
+    jump(w, 31_000)
+    await until(() => idle(p)?.last === false)
+    await reset(w, p)
+    check(`${name} answers the question`, await until(() => idle(p) === undefined), idle(p))
+    // What was heard was no request: the call goes back to listening.
+    await p.up({ silent: true })
+    await until(() => p.states().at(-1)?.phase === "listening")
+    jump(w, 31_000)
+    await until(() => idle(p)?.last === false)
+    jump(w, 31_000)
+    check("the silence starts again from there, with both steps", await until(() => idle(p)?.last === true), idle(p))
+    await reset(w, p)
+    check(`${name} stops the countdown`, (await until(() => idle(p) === undefined)) && (jump(w, 16_000), await wait(80), w.manager.active()), idle(p))
+    w.web.close()
+  }
+  {
+    const w = world(settings)
+    const p = await listening(w)
+    jump(w, 31_000)
+    await until(() => idle(p)?.last === false)
+    await p.event({ type: "session.input_transcript.delta", delta: " ... " })
+    await wait(60)
+    check("a noise with no words answers nothing", idle(p)?.last === false, idle(p))
+    w.web.close()
+  }
+  {
+    const w = world(settings)
+    const p = await listening(w)
+    jump(w, 3_600_000)
+    check("the computer slept: it asks first, it does not hang up at once", (await until(() => idle(p)?.last === false)) && w.manager.active(), p.end())
+    w.web.close()
+  }
+  {
+    const w = world(settings)
+    const p = await listening(w)
+    await p.event({ type: "session.input_transcript.delta", delta: "Haz la copia" })
+    await p.event({ type: "session.delegation.created", delegation: { id: "d1", target: "client" } })
+    await until(() => p.states().at(-1)?.phase === "thinking")
+    jump(w, 120_000)
+    await wait(60)
+    check("work under way: silenceSeconds does not count", idle(p) === undefined && w.manager.active(), idle(p))
+    jump(w, 136_000)
+    check("before workMinutes, the question says that the work goes on", (await until(() => idle(p)?.work === true)) && idle(p)!.last === false, idle(p))
+    jump(w, 30_500)
+    check("then the countdown", await until(() => idle(p)?.last === true && idle(p)!.work), idle(p))
+    jump(w, 15_500)
+    check("and it hangs up at workMinutes, saying so", await until(() => p.end()?.errorCode === "long-work"), p.end())
+    w.web.close()
+  }
+  {
+    const w = world(settings)
+    const p = await listening(w)
+    await p.event({ type: "session.input_transcript.delta", delta: "Haz la copia" })
+    await p.event({ type: "session.delegation.created", delegation: { id: "d1", target: "client" } })
+    jump(w, 256_000)
+    await until(() => idle(p)?.work === true)
+    await w.post("result", { id: "d1", text: "Hecha." })
+    check("the answer came: no question is left", await until(() => idle(p) === undefined), idle(p))
+    w.web.close()
+  }
+  {
+    const w = world({ ...settings, config: { silenceMs: 0, workMs: 0 } })
+    const p = await listening(w)
+    jump(w, 3_000_000)
+    await wait(100)
+    check("0: it never asks and never hangs up", idle(p) === undefined && w.manager.active())
+    w.web.close()
+  }
+}
+
+console.log("the small window of the page")
+{
+  const w = world()
+  const { url } = await w.begin()
+  const p = page(url)
+  check("before the page is open, either address gives it", (await fetch(`${url}?window`)).status === 200 && (await p.down()) === 200)
+  check("the link is used, but its page may open again in a window", (await fetch(url)).status === 410 && (await fetch(`${url}?window`)).status === 200)
+  check("however a proxy writes it", (await fetch(`${url}?window=`)).status === 200 && (await fetch(`${url}?window&utm=1`)).status === 200 && (await fetch(`${url}?a=1&window=`)).status === 200 && (await fetch(`${url}?windows`)).status === 410)
+  check("where only the same page can go on", (await page(url).down()) === 409 && (await p.down()) === 200)
+  void p.up({ mic: true })
+  await p.offer()
+  check("once the call began, not even that", (await fetch(`${url}?window`)).status === 410)
+  w.web.close()
+}
+{
+  const w = world()
+  const { url } = await w.begin()
+  const p = page(url)
+  await p.down()
+  check("another page cannot say that it did not come", (await page(url).bye()).status === 409 && w.web.busy())
+  await p.bye()
+  check("it closed before it came: the line is free at once, and OpenCode knows why", !w.web.busy() && (await w.post("state")).snapshot.errorCode === "page-closed" && (await w.begin()).ok === true)
+  w.web.close()
+}
+{
+  const w = world()
+  const { url } = await w.begin()
+  const p = page(url)
+  await p.down()
+  p.from("join")
+  check("it came", (await p.down()) === 200 && (await fetch(`${url}?window`)).status === 410)
+  await p.bye()
+  check("the page cannot end its call any more", w.web.busy() && p.end() === undefined)
+  p.from("back")
+  check("nor take the line back", (await p.down()) === 409 && w.web.busy())
+  p.from("join")
+  await p.down()
+  void p.up({ mic: true })
+  check("and its first words count", (await p.offer()).sdp === "v=0 answer" && (await p.event({ type: "session.started" }), await until(() => p.states().at(-1)?.phase === "listening")))
+  w.web.close()
+}
+{
+  const w = world()
+  const { url } = await w.begin()
+  const p = page(url)
+  await p.down()
+  p.from("back")
+  check("it never came: the page has the line again", (await p.down()) === 200)
+  p.from("join")
+  check("and a window that comes late does not", (await p.down()) === 409 && (await fetch(`${url}?window`)).status === 410)
+  p.from("back")
+  await p.down()
+  void p.up({ mic: true })
+  check("the call is made in the page", (await p.offer()).sdp === "v=0 answer")
+  w.web.close()
 }
 
 console.log("the request that carries the password")

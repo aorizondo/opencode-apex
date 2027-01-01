@@ -118,6 +118,8 @@ async function callRoute(call: CallManager, web: WebCalls | undefined, action: s
         return { status: 200, body: { ok: true } }
       case "mute":
         return { status: 200, body: { ok: call.mute(body.muted === true) } }
+      case "keep":
+        return { status: 200, body: { ok: call.keep() } }
       case "state":
         return { status: 200, body: web?.pending() ?? call.state() }
       case "result": {
