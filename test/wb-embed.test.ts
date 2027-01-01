@@ -7,6 +7,7 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import type { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
@@ -159,8 +160,12 @@ console.log("daemon routes")
 
   const up = ok(await post("update", { consent: true, model: MODEL, entries: corpus }))
   check("route: update embeds every new entry", up.embedded === 3 && up.indexed === 3 && up.stale === 0 && up.dim === DIM, JSON.stringify(up))
+  const builtBefore = calls.embedder
   const again = ok(await post("update", { consent: true, model: MODEL, entries: corpus }))
   check("route: second update with the same texts embeds nothing", again.embedded === 0 && again.removed === 0)
+  check("route: an update with nothing new does not load the model", calls.embedder === builtBefore)
+  const warm = ok(await post("query", { consent: true, model: MODEL, query: "warm-up", limit: 1, entries: [] }))
+  check("route: the recall warm-up query (no entries) loads the model and ranks nothing", calls.embedder === builtBefore + 1 && Array.isArray(warm.ids) && warm.ids.length === 0, JSON.stringify(warm))
 
   const q = ok(await post("query", { consent: true, model: MODEL, query: "docker staging deploy", limit: 2, entries: hashed(corpus) }))
   check("route: query ranks the matching entry first", Array.isArray(q.ids) && q.ids[0] === "a", JSON.stringify(q))
@@ -551,6 +556,70 @@ export async function pipeline(task) {
 `,
   )
   return loads
+}
+
+console.log("noFetch query: only what is on disk, never a download or a delete")
+{
+  // A small stand-in for a real model, so right and wrong hashes are cheap to write. Removed from MODELS below.
+  const good = { "config.json": "config", "onnx/model.onnx": "weights" }
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex")
+  const spec = {
+    ...MODELS[MODEL]!,
+    id: "test-model",
+    repo: "apex-test/model",
+    files: Object.keys(good),
+    sums: Object.fromEntries(Object.entries(good).map(([name, text]) => [name, { size: text.length, sha256: sha(text) }])),
+  }
+  const models = MODELS as Record<string, (typeof MODELS)[string]>
+  models[spec.id] = spec
+  /** A state with an index of the corpus and the given files; the runtime is there unless `runtime` is false. */
+  const rig = async (files: Record<string, string>, runtime = true) => {
+    const root = mkdtempSync(join(tmpdir(), "wb-embed-nofetch-"))
+    await createEmbedRoute({ base: root, embedder: fakeEmbedder })("POST", "/workbench/embed/update", { consent: true, model: spec.id, entries: corpus })
+    if (runtime) writeFakeRuntime(root)
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(modelFile(root, spec, name), ".."), { recursive: true })
+      writeFileSync(modelFile(root, spec, name), text)
+    }
+    const fetched = { n: 0 }
+    const runner = fakeRunner()
+    const io: RuntimeIO = { runner, fetch: fakeHub(() => new Response("gone", { status: 404 }), fetched) }
+    const routed = createEmbedRoute({ base: root, embedder: (id, allowed, at, noFetch) => createEmbedder(id, allowed, at, io, noFetch) })
+    const ask = async (path: string, body: Record<string, unknown> = {}) => ok(await routed("POST", `/workbench/embed/${path}`, { consent: true, model: spec.id, ...body }))
+    const query = (flag: Record<string, unknown>) => ask("query", { query: "docker", limit: 3, entries: hashed(corpus), ...flag })
+    return { root, fetched, runner, ask, query, has: (name: string) => existsSync(modelFile(root, spec, name)) }
+  }
+
+  const missing = await rig({ "config.json": "config" })
+  const noFile = await missing.query({ noFetch: true })
+  check("noFetch: a missing model file answers not-installed, nothing fetched", noFile.code === "not-installed" && missing.fetched.n === 0, JSON.stringify(noFile))
+  const noFileFetch = await missing.query({})
+  check("without noFetch: a missing model file is still fetched", missing.fetched.n === 1 && noFileFetch.code === "failed", JSON.stringify(noFileFetch))
+
+  // Same size, other bytes: `status` calls it complete, the sha256 does not match.
+  const damaged = await rig({ "config.json": "config", "onnx/model.onnx": "WEIGHTS" })
+  const state = (await damaged.ask("status")).runtime
+  const complete = state.models.find((m: { id: string }) => m.id === spec.id).complete
+  const badHash = await damaged.query({ noFetch: true })
+  check("noFetch: a right-size, wrong-hash file answers not-installed, nothing fetched or deleted", complete === true && badHash.code === "not-installed" && damaged.fetched.n === 0 && damaged.has("onnx/model.onnx"), JSON.stringify(badHash))
+  // A noFetch query still verifying must not make a caller that may fetch fail with it.
+  const [, both] = await Promise.all([damaged.query({ noFetch: true }), damaged.query({})])
+  check("without noFetch: the damaged file is still deleted and fetched, also next to a noFetch query", damaged.fetched.n === 1 && !damaged.has("onnx/model.onnx") && both.code === "failed", JSON.stringify(both))
+
+  const bare = await rig(good, false)
+  const noRuntime = await bare.query({ noFetch: true })
+  check("noFetch: a missing runtime answers not-installed", noRuntime.code === "not-installed" && bare.fetched.n === 0, JSON.stringify(noRuntime))
+
+  const whole = await rig(good)
+  const ranked = await whole.query({ noFetch: true })
+  check("noFetch: an installed model ranks as usual", ranked.ids?.[0] === "a" && whole.fetched.n === 0 && whole.runner.seen.jobs === 1, JSON.stringify(ranked))
+
+  const updating = await rig({})
+  const added = await updating.ask("update", { noFetch: true, entries: [...corpus, { id: "d", text: "new" }] })
+  check("update ignores noFetch: it still fetches", updating.fetched.n === 1 && added.code === "failed", JSON.stringify(added))
+
+  delete models[spec.id]
+  for (const r of [missing, damaged, bare, whole, updating]) rmSync(r.root, { recursive: true, force: true })
 }
 
 console.log("worker: real worker, fake runtime")

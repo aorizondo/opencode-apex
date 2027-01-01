@@ -1,6 +1,6 @@
 /**
  * W14 recall, shadow and hybrid (WORKBENCH D9): the hook's semantic query with its 300 ms budget and lexical
- * fallback, the ledger's shadow fields, hybrid order only after a stored pass, the debounced index refresh (superseded
+ * fallback, the background warm-up of a daemon that is not running, the ledger's shadow fields, hybrid order only after a stored pass, the debounced index refresh (superseded
  * entries never indexed), and the eval join with the < 50 labels rule. Fakes only: no daemon, no runtime, no network.
  * Run: sh /tmp/opencode/build/t.sh test/wb-recall-hybrid.test.ts
  */
@@ -130,7 +130,7 @@ console.log("shadow: lexical delivered, semantic order logged")
   check("shadow: the round trip is logged", typeof s.row.semanticMs === "number")
   const query = calls.filter((c) => c.route === "query").at(-1)!
   check("query: 300 ms budget", query.timeoutMs === 300)
-  check("query: never starts the daemon", query.spawn === false, query)
+  check("query: the turn's own query never starts the daemon", query.spawn === false, query)
   check("query: entries carry hashes, never texts", query.body.entries.length > 0 && query.body.entries.every((e: Record<string, unknown>) => typeof e.hash === "string" && !("text" in e)), query.body.entries)
 }
 
@@ -224,6 +224,225 @@ console.log("query path: no daemon start, whole call bounded")
     (error: { code?: string }) => error.code,
   )
   check("a daemon lookup that never answers is bounded by the call timeout", hangCode === "timeout" && Date.now() - started < 500, { hangCode, ms: Date.now() - started })
+}
+
+// ---------------------------------------------------------------------------
+console.log("daemon not running: one background warm-up, this turn unchanged")
+{
+  const MODEL = "multilingual-e5-small"
+  const INSTALLED = { runtime: { installed: true, models: [{ id: MODEL, complete: true, bytes: 10, totalBytes: 10 }] } }
+  const fixture = (code: string) => new EMBED.EmbedClientError("fixture", code)
+  /** A daemon that is down until a call with `spawn: true` starts it; `gate` holds that start until released. */
+  const world = (options: { startFails?: boolean; queryError?: string; loading?: Promise<void> } = {}) => {
+    const log: { route: string; body: Record<string, unknown>; spawn?: boolean; timeoutMs: number }[] = []
+    let up = false
+    let release = () => {}
+    let gate = Promise.resolve()
+    const fake = {
+      call: async (route: string, body: Record<string, unknown>, timeoutMs: number, callOptions?: { spawn?: boolean }) => {
+        log.push({ route, body, spawn: callOptions?.spawn, timeoutMs })
+        if (!up && callOptions?.spawn !== true) throw fixture("daemon-not-running")
+        if (!up) {
+          await gate
+          if (options.startFails) throw fixture("daemon-unavailable")
+          up = true
+        }
+        if (route === "update") return { embedded: 0, dim: DIM }
+        if (route === "query" && timeoutMs > 300 && options.loading) await options.loading
+        else if (route === "query" && options.queryError) throw fixture(options.queryError)
+        return route === "status" ? INSTALLED : { ids: [KEY_B, KEY_A] }
+      },
+    }
+    const embeddings = { ...runtime("shadow").embeddings, client: fake }
+    return {
+      log,
+      options,
+      embeddings,
+      /** The daemon exits, and its next start waits for `release`. */
+      stop: () => {
+        up = false
+        gate = new Promise<void>((resolve) => (release = resolve))
+      },
+      release: () => release(),
+      starts: () => log.filter((c) => c.spawn === true),
+      /** The warm-up's own query: the turn's has the 300 ms budget. */
+      loads: () => log.filter((c) => c.route === "query" && c.timeoutMs > 300),
+    }
+  }
+  type World = ReturnType<typeof world>
+  let clock = Date.now()
+  const use = (w: World, over: Record<string, unknown> = {}) => {
+    HOOK.resetRecallForTest()
+    HOOK.configureRecall({ ...runtime("shadow"), now: () => clock, embeddings: { ...w.embeddings, ...over } })
+  }
+  /** The observed case: the index is up to date, then the daemon exits for idleness. The log starts empty. */
+  const idleExit = async (w: World, over: Record<string, unknown> = {}) => {
+    const startFails = w.options.startFails
+    w.options.startFails = false
+    use(w, over)
+    HOOK.refreshEmbedIndex({ ...w.embeddings, ...over }, R.loadRecallIndex(WIKI))
+    await sleep(10)
+    w.options.startFails = startFails
+    w.stop()
+    w.log.length = 0
+  }
+  /** Runs `body` and returns the warnings it logged. */
+  const warningsOf = async (body: () => Promise<void>): Promise<string[]> => {
+    const lines: string[] = []
+    const realWarn = console.warn
+    console.warn = (...args: unknown[]) => void lines.push(args.map(String).join(" "))
+    try {
+      await body()
+    } finally {
+      console.warn = realWarn
+    }
+    return lines
+  }
+
+  const w = world()
+  await idleExit(w)
+  // The start is held: these deliveries resolve while the warm-up is pending.
+  const first = await deliver(QUERY)
+  check("warm-up: the turn resolves while it is pending, lexical message delivered", first.out.delivered === true && w.starts().length === 1 && w.loads().length === 0, w.log)
+  check("warm-up: the ledger row is the same as before (no ids, 301 ms, daemon-not-running)", first.row.shadowIds === undefined && first.row.semanticMs === 301 && first.row.semanticError === "daemon-not-running" && first.row.ranker === "lexical", first.row)
+  check("warm-up: it may start the daemon (spawn true), no query may", w.starts()[0]?.route === "status" && w.log.filter((c) => c.route === "query").every((c) => c.spawn === false), w.log)
+  await deliver(QUERY)
+  await deliver(QUERY)
+  check("warm-up: single flight, two more prompts start none", w.starts().length === 1, w.log)
+  w.release()
+  await sleep(10)
+  check("warm-up: once the daemon is up, one query loads the model", w.loads().length === 1, w.log)
+  check("warm-up: every query, the turn's and its own, forbids a download", w.log.filter((c) => c.route === "query").length === 4 && w.log.filter((c) => c.route === "query").every((c) => c.body.noFetch === true), w.log)
+  const back = await deliver(QUERY)
+  check("warm-up: the next prompt has the semantic order and starts no warm-up", JSON.stringify(back.row.shadowIds) === JSON.stringify([KEY_B, KEY_A]) && w.starts().length === 1, back.row)
+  w.stop()
+  await deliver(QUERY)
+  w.release()
+  await sleep(10)
+  check("warm-up: a second idle exit is warmed again", w.starts().length === 2 && w.loads().length === 2, w.log)
+
+  const direct = world()
+  await idleExit(direct)
+  const ranking = await HOOK.semanticRanking(direct.embeddings, liveIndex, QUERY, 12)
+  check("semanticRanking alone: same result, never a warm-up (eval and other callers)", JSON.stringify(ranking) === JSON.stringify({ ids: [], ms: 301, error: "daemon-not-running" }) && direct.log.length === 1 && direct.log[0]!.spawn === false, { ranking, log: direct.log })
+
+  const off = world()
+  await idleExit(off)
+  use(off, { enabled: () => false })
+  await deliver(QUERY)
+  check("warm-up: none while the workbench switch is off", off.log.length === 0, off.log)
+
+  // One start per turn: an index refresh in flight (the wiki changed, or the consent check) already starts the daemon.
+  const changed = world()
+  changed.stop()
+  use(changed)
+  await deliver(QUERY)
+  check("refresh in flight: its update is the only daemon start of the turn", changed.starts().length === 1 && changed.starts()[0]!.route === "update", changed.log)
+  changed.release()
+  await sleep(10)
+
+  // As the real wiring does (index.ts): with `consent`, the first use asks the daemon whether the model is installed.
+  const consent = { directory: join(TMP, "consent") }
+  const wired = world()
+  wired.stop()
+  use(wired, { consent })
+  await deliver(QUERY)
+  check("consent: the consent check is the only daemon start of the turn", wired.starts().length === 1 && wired.starts()[0]!.route === "status", wired.log)
+  wired.release()
+  await sleep(10)
+  check("consent: an installed model is granted and indexed, no warm-up query", wired.log.filter((c) => c.route === "update").length === 1 && wired.loads().length === 0, wired.log)
+  wired.stop()
+  wired.log.length = 0
+  await deliver(QUERY)
+  wired.release()
+  await sleep(10)
+  check("consent: after an idle exit the warm-up loads the model", wired.starts().length === 1 && wired.loads().length === 1, wired.log)
+
+  // Turned off while the daemon was starting: the model is not loaded.
+  let enabled = true
+  const switched = world()
+  await idleExit(switched, { enabled: () => enabled })
+  await deliver(QUERY)
+  enabled = false
+  switched.release()
+  await sleep(10)
+  check("switch turned off during the start: no warm-up query", switched.starts().length === 1 && switched.loads().length === 0, switched.log)
+  const modeOff = world()
+  await idleExit(modeOff)
+  await deliver(QUERY)
+  use(modeOff, { mode: "off" })
+  modeOff.release()
+  await sleep(10)
+  check("mode turned off during the start: no warm-up query", modeOff.starts().length === 1 && modeOff.loads().length === 0, modeOff.log)
+
+  for (const code of ["timeout", "daemon-unreachable", "failed", "not-installed"]) {
+    const other = world({ queryError: code })
+    use(other)
+    HOOK.refreshEmbedIndex(other.embeddings, R.loadRecallIndex(WIKI))
+    await sleep(10)
+    other.log.length = 0
+    const d = await deliver(QUERY)
+    check(`warm-up: none after ${code}`, d.row.semanticError === code && other.starts().length === 0 && other.loads().length === 0, other.log)
+  }
+
+  // A cold daemon is a normal state: it leaves the one log line for a real failure.
+  const cold = world()
+  await idleExit(cold)
+  const coldLines = await warningsOf(async () => {
+    await deliver(QUERY)
+    cold.release()
+    await sleep(10)
+  })
+  check("log: daemon-not-running logs nothing", coldLines.length === 0, coldLines)
+  cold.options.queryError = "failed"
+  const realLines = await warningsOf(async () => {
+    await deliver(QUERY)
+    await deliver(QUERY)
+  })
+  check("log: a real failure after it is still logged, once", realLines.filter((line) => line.includes("semantic query failed")).length === 1, realLines)
+
+  // The daemon is up but the warm-up is still loading the model: a prompt that times out meanwhile is normal too.
+  const loading = world()
+  await idleExit(loading)
+  let loaded = () => {}
+  loading.options.loading = new Promise<void>((resolve) => (loaded = resolve))
+  const loadingLines = await warningsOf(async () => {
+    await deliver(QUERY)
+    loading.release()
+    await sleep(10)
+    loading.options.queryError = "timeout"
+    await deliver(QUERY)
+  })
+  check("log: a timeout while the warm-up loads the model logs nothing", loading.loads().length === 1 && loadingLines.length === 0, loadingLines)
+  loaded()
+  await sleep(10)
+  const lateLines = await warningsOf(async () => {
+    await deliver(QUERY)
+  })
+  check("log: a timeout after the model is loaded is logged", lateLines.filter((line) => line.includes("semantic query failed")).length === 1, lateLines)
+
+  const broken = world({ startFails: true })
+  await idleExit(broken)
+  broken.release()
+  const rejections: unknown[] = []
+  const onRejection = (reason: unknown) => void rejections.push(reason)
+  process.on("unhandledRejection", onRejection)
+  const turn = async () => {
+    await deliver(QUERY)
+    await sleep(10)
+  }
+  const lines = await warningsOf(async () => {
+    await turn()
+    await turn()
+    clock += HOOK.EMBED_WARM_RETRY_MS - 1
+    await turn()
+    check("warm-up failed: no new one for 5 minutes", HOOK.EMBED_WARM_RETRY_MS === 300_000 && broken.starts().length === 1, broken.log)
+    clock += 1
+    await turn()
+    check("warm-up failed: tried again after 5 minutes", broken.starts().length === 2, broken.log)
+  })
+  process.off("unhandledRejection", onRejection)
+  check("warm-up failed: logged once, no unhandled rejection", lines.filter((line) => line.includes("warm-up failed")).length === 1 && rejections.length === 0, { lines, rejections })
 }
 
 // ---------------------------------------------------------------------------

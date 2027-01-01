@@ -837,7 +837,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 - The runtime (transformers.js 3.8.1, WASM) is installed into `<state>/apex/runtime/` with `npm ci --ignore-scripts` from the shipped lockfile, with integrity hashes. About 138 MiB on disk.
 - The model downloads once: `hs-embed-1` about 178 MiB, or `multilingual-e5-small` q8 about 129 MiB, each file checked by size and sha256, with a timeout. Changing `model` rebuilds the index, and the first use asks before the download.
 - Eval gate (`memory.embeddings.eval`): see [WORKBENCH.md](WORKBENCH.md#recall-embeddings). A stored pass counts only for the same model, for 30 days, and while the index changes by 20 % or less.
-- `memory.embeddings.remove` deletes `<state>/apex/runtime/` (the runtime and the downloaded models). It keeps the index and the gate file. Set `mode` back to `"off"` too: while the mode is on, the next plugin start installs and downloads the runtime again.
+- `memory.embeddings.remove` deletes `<state>/apex/runtime/` (the runtime and the downloaded models). It keeps the index and the gate file. Set `mode` back to `"off"` too: while the mode is on, the next index update (a changed wiki entry) downloads the model again.
 - The key `advisor.learn.recall.embeddings.dim` is in the schema (384) but the code does not read it: the dimension comes from the model.
 
 ## Retired and old keys

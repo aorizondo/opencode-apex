@@ -2,7 +2,7 @@
  * Embedding index of the daemon (WORKBENCH D9, W14): one vector per recall entry, built from the entries the plugin
  * sends, behind `/workbench/embed/…` (daemon/routes.ts). Lazy and opt-in: the model runtime is installed and the model
  * downloaded only on a route that carries `consent: true` (the plugin sends it when a local engine is on), and the
- * recall hook keeps its 300 ms timeout on the caller side.
+ * recall hook keeps its 300 ms timeout on the caller side. A query with `noFetch: true` uses only what is on disk.
  *
  * Replies are `{…}` or `{ error, code }` with fixed text (HTTP 200, like the other wb lanes). Entry text and the query
  * are never logged or echoed in errors. The index lives in `<stateDirectory>/apex/embed/<model>.json`.
@@ -23,6 +23,7 @@ import {
 } from "../core/embed-index.js"
 import {
   MODELS,
+  ModelNotInstalled,
   RuntimeNotAllowed,
   createEmbedder,
   installRuntime,
@@ -50,7 +51,7 @@ export interface EmbedRouteOptions {
   /** State directory (default: the daemon's). Injected for tests. */
   readonly base?: string
   /** Injected for tests. Defaults to the model runtime. */
-  readonly embedder?: (id: string, allowed: boolean, base: string) => Promise<Embedder>
+  readonly embedder?: (id: string, allowed: boolean, base: string, noFetch: boolean) => Promise<Embedder>
   /** Injected for tests. Defaults to the model runtime. */
   readonly install?: (allowed: boolean, base: string) => ReturnType<typeof installRuntime>
 }
@@ -59,6 +60,8 @@ export interface EmbedEntry {
   readonly id: string
   readonly text: string
 }
+
+const defaultEmbedder = (id: string, allowed: boolean, base: string, noFetch: boolean): Promise<Embedder> => createEmbedder(id, allowed, base, {}, noFetch)
 
 const fail = (code: string, error: string): RouteReply => ({ status: 200, body: { error, code } })
 
@@ -176,7 +179,7 @@ async function update(body: Record<string, unknown>, base: string, options: Embe
   let index: EmbedIndexFile = loadEmbedIndex(path, spec.id, spec.dim!)
   const plan = planUpdate(index, entries)
   if (plan.missing.length > 0) {
-    const embedder = await (options.embedder ?? createEmbedder)(spec.id, true, base)
+    const embedder = await (options.embedder ?? defaultEmbedder)(spec.id, true, base, false)
     // One bulk job per batch: a dictation queued during the reindex runs after the batch in flight, not after all of it.
     const items: { id: string; hash: string; vector: Float32Array }[] = []
     for (const batch of batchesOf(plan.missing)) {
@@ -214,7 +217,8 @@ async function query(body: Record<string, unknown>, base: string, options: Embed
   const started = performance.now()
   const index = cachedIndex(indexPath(base, spec.id), spec.id, spec.dim!)
   if (Object.keys(index.records).length === 0) return { status: 200, body: { model: spec.id, ids: [], ms: 0 } }
-  const embedder = await (options.embedder ?? createEmbedder)(spec.id, true, base)
+  // `noFetch` (the recall hook sends it): a missing or damaged model answers `not-installed`, never a download.
+  const embedder = await (options.embedder ?? defaultEmbedder)(spec.id, true, base, body.noFetch === true)
   const [vector] = await embedder.embed([text], "query")
   const ids = searchIndex(index, vector!, limit, current)
   return { status: 200, body: { model: spec.id, ids, ms: Math.round(performance.now() - started) } }
@@ -254,6 +258,7 @@ export function createEmbedRoute(options: EmbedRouteOptions = {}) {
       }
     } catch (err) {
       if (err instanceof RuntimeNotAllowed) return fail("no-consent", err.message)
+      if (err instanceof ModelNotInstalled) return fail("not-installed", err.message)
       return fail("failed", "embedding failed")
     }
   }

@@ -97,6 +97,10 @@ export interface RecallEmbeddings {
 export const EMBED_QUERY_TIMEOUT_MS = 300
 /** Daemon budget of an index update (it may embed many entries). */
 export const EMBED_UPDATE_TIMEOUT_MS = 120_000
+/** Budget of each background warm-up request (the first query of a daemon loads the model). Nobody waits for it. */
+const EMBED_WARM_TIMEOUT_MS = 120_000
+/** After a failed warm-up, no new one for this long: a daemon that cannot start is not launched on every prompt. */
+export const EMBED_WARM_RETRY_MS = 5 * 60_000
 /** Text sent per entry for embedding: the start of `title body` (the model reads a short window). */
 const EMBED_TEXT_CHARS = 600
 /** Largest update body the daemon takes (1 MiB control-port cap, daemon/main.ts): above it the update is skipped. */
@@ -121,6 +125,11 @@ interface Cell {
   embedCapLogged: boolean
   embedRefreshing: boolean
   embedLogged: boolean
+  /** A daemon warm-up is in flight (`warmEmbeddings`). */
+  embedWarming: boolean
+  embedWarmLogged: boolean
+  /** When the last warm-up failed (`EMBED_WARM_RETRY_MS`). */
+  embedWarmFailedAt?: number
   /** Download consent per model, for this process. */
   embedConsent?: Record<string, "granted" | "denied">
 }
@@ -132,12 +141,14 @@ export const RECALL_HOOK_TIMEOUT_MS = 1500
 
 function cell(): Cell {
   const bag = globalThis as Record<symbol, Cell | undefined>
-  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false, embedRefreshing: false, embedLogged: false, embedCapLogged: false }
+  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false, embedRefreshing: false, embedLogged: false, embedCapLogged: false, embedWarming: false, embedWarmLogged: false }
   // A cell made by an older plugin instance (hot reload) may lack newer fields.
   bag[CELL]!.unwatched ??= new Map()
   bag[CELL]!.embedRefreshing ??= false
   bag[CELL]!.embedLogged ??= false
   bag[CELL]!.embedCapLogged ??= false
+  bag[CELL]!.embedWarming ??= false
+  bag[CELL]!.embedWarmLogged ??= false
   return bag[CELL]!
 }
 
@@ -212,6 +223,9 @@ export function resetRecallForTest(): void {
   c.embedCapLogged = false
   c.embedRefreshing = false
   c.embedLogged = false
+  c.embedWarming = false
+  c.embedWarmLogged = false
+  c.embedWarmFailedAt = undefined
 }
 
 /** Forgets the daemon index state: the next refresh sends the whole wiki again (after a runtime removal). */
@@ -324,7 +338,8 @@ export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallInd
 /**
  * The semantic ranking of a query (entry keys, best first) and the round trip. On timeout or error: no ids, `ms` at
  * budget + 1 and `error` set to the code, so the ledger and the eval count the failure (never a silent gap).
- * The query never starts the daemon (`spawn: false`): a cold daemon gives lexical recall for that turn.
+ * It never downloads a model (`noFetch`) and never starts the daemon (`spawn: false`): a cold daemon gives lexical
+ * recall for that turn, and the live recall path then warms it in the background (`warmEmbeddings`).
  */
 export async function semanticRanking(
   embeddings: RecallEmbeddings,
@@ -338,20 +353,57 @@ export async function semanticRanking(
   try {
     const reply = await embeddings.client.call(
       "query",
-      { consent: true, model: embeddings.model, query, limit, entries },
+      { consent: true, noFetch: true, model: embeddings.model, query, limit, entries },
       EMBED_QUERY_TIMEOUT_MS,
       { spawn: false },
     )
     const ids = Array.isArray(reply.ids) ? reply.ids.filter((id): id is string => typeof id === "string") : []
     return { ids, ms: Math.round(performance.now() - started) }
   } catch (error) {
-    if (!cell().embedLogged) {
+    const code = (error as { code?: unknown } | undefined)?.code
+    // No daemon is the normal state after an idle exit, and so is a timeout while the warm-up loads the model: neither may
+    // use up the one log line of a real failure.
+    const cold = code === "daemon-not-running" || (code === "timeout" && cell().embedWarming)
+    if (!cold && !cell().embedLogged) {
       cell().embedLogged = true
       pluginLog("warn", `[apex.recall] semantic query failed, lexical recall used: ${String((error as Error)?.message ?? error)}`)
     }
-    const code = (error as { code?: unknown } | undefined)?.code
     return { ids: [], ms: EMBED_QUERY_TIMEOUT_MS + 1, error: typeof code === "string" ? code : "failed" }
   }
+}
+
+/**
+ * Brings the semantic recall back after the daemon exited for idleness: starts the daemon and makes it load the model,
+ * in the background, so a later prompt finds both ready. Only the live recall path calls it (`deliverRecall`, after a
+ * query that found no daemon). Fire and forget, one at a time. A failure is logged once and stops new ones for
+ * `EMBED_WARM_RETRY_MS`.
+ *
+ * Skipped while an index refresh is in flight: that one already starts the daemon, and two would launch two processes.
+ * It never downloads (`noFetch`, daemon/embed.ts). It is one request, not a keep-alive: the daemon exits again when idle.
+ */
+function warmEmbeddings(embeddings: RecallEmbeddings, now: () => number): void {
+  const c = cell()
+  if (c.embedWarming || c.embedRefreshing) return
+  if (c.embedWarmFailedAt !== undefined && now() - c.embedWarmFailedAt < EMBED_WARM_RETRY_MS) return
+  c.embedWarming = true
+  void (async () => {
+    const { client, model } = embeddings
+    await client.call("status", { model }, EMBED_WARM_TIMEOUT_MS, { spawn: true })
+    // The start took seconds: the person may have turned embeddings off, or changed the model, meanwhile.
+    if (embedOn()?.model !== model) return
+    // An `update` with nothing new does not load the model; a query does (daemon/embed.ts). A fixed text, no entries: the
+    // result is discarded, and a prompt over the daemon's query limit would be refused before the model loads.
+    await client.call("query", { consent: true, noFetch: true, model, query: "warm-up", limit: 1, entries: [] }, EMBED_WARM_TIMEOUT_MS, { spawn: false })
+  })()
+    .catch((error: unknown) => {
+      c.embedWarmFailedAt = now()
+      if (c.embedWarmLogged) return
+      c.embedWarmLogged = true
+      pluginLog("warn", `[apex.recall] embeddings warm-up failed, lexical recall until the daemon runs: ${String((error as Error)?.message ?? error)}`)
+    })
+    .finally(() => {
+      c.embedWarming = false
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +488,8 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     const limit = runtime.config.maxItems * 4
     if (embeddings) refreshEmbedIndex(embeddings, index, { sessionID, directory: ctx.location?.directory ?? process.cwd() })
     const semantic = embeddings ? yield* Effect.promise(() => semanticRanking(embeddings, index, query, limit)) : undefined
+    // The daemon exited for idleness: this turn stays lexical, a later one finds the daemon and the model ready.
+    if (embeddings && semantic?.error === "daemon-not-running") warmEmbeddings(embeddings, runtime.now ?? Date.now)
     // Hybrid order only while the stored eval gate is usable (WORKBENCH §3): passed, for this model and dim, current.
     // A failed or timed-out query has no order to merge, so the lexical order is delivered.
     const hybrid =
