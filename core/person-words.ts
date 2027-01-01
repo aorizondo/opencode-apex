@@ -11,7 +11,10 @@
  *      `model` only when the choice changes and `displayText`, `comments` and `attachments` only when the prompt quotes or attaches something
  *      (packages/desktop/crates/opencode-kit/src/prompt.rs), and any caller can write the same keys. A key outside TYPED_META does tell
  *      that another program sent it.
- *      `comments[].text` is the quoted passage, `comments[].comment` his answer to it, and `displayText` what he typed in the box.
+ *      `comments[].text` is the quoted passage and `displayText` what was in the box: the window vouches for that text and no other.
+ *      `comments[].comment` may be his answer to the passage, or what a window plugin put there (Desktop's `Composer.AttachNote`, `AttachFile` and
+ *      `@` mentions), and nothing vouches for it: always `unmarked`. A quote is no better: a plugin can attach one (`AttachQuote`), and a
+ *      server plugin's `prompt` hook can write any of them.
  *   2. Marked or not, the text still gives away what is not his: the marks of MACHINE_TEXT, the live transcript of a call
  *      (`[Voice delta]`, with `User:` and `Voice:` turns), apex's call requests (`[Voice call]`) without the transcription note.
  *   3. In his own text, what he did not write himself is quoted: lines that start with `>`, fenced blocks and pasted log lines.
@@ -46,6 +49,8 @@ const VOICE_CALL = /^\s*\[Voice call\]\s*/i
 /** core/voice/spoken.ts `promptOf` adds this note only when the request is the transcript of the person's voice. */
 const TRANSCRIBED = /\n\s*\((?:Transcribed from speech\.|Transcrito de su voz\.)/
 
+/** A line of a `>` block, also inside a list. */
+const QUOTE_BLOCK = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(?:>\s?)+/
 const FENCE = /^\s*(?:```|~~~)/
 /**
  * A line of a pasted log or terminal: a timestamp or a level first, a stack frame, a shell prompt, a box-drawing line, a
@@ -83,7 +88,7 @@ function typed(text: string, who: Said["who"]): Said[] {
         return quoted("")
       }
       if (fenced || LOG_LINE.test(line)) return quoted(line)
-      return /^\s*>/.test(line) ? quoted(line.replace(/^\s*(?:>\s?)+/, "")) : { who, text: line }
+      return QUOTE_BLOCK.test(line) ? quoted(line.replace(QUOTE_BLOCK, "")) : { who, text: line }
     })
 }
 
@@ -108,7 +113,8 @@ export function unknownMetaKeys(metadata: unknown): string[] {
 
 /**
  * May the person have sent this message? No only when its mark or its text shows that a program did. A message that is nothing but a quote
- * or a file is still his. It says nothing about authority: words that authorise are those `whoSaid` gives to `person`.
+ * or a file is still his. It says nothing about authority: words that authorise are those `whoSaid` gives to `person`. Nor about what ends
+ * it: there every message counts that is not known to come from apex or an automation (core/typed-ledger.ts, `personWords`).
  */
 export function maybeTheirs(message: { readonly metadata?: unknown }, text: string): boolean {
   if (unknownMetaKeys(message.metadata).length > 0) return false
@@ -133,7 +139,7 @@ export function whoSaid(message: { readonly metadata?: unknown }, text: string, 
   return joined([
     ...comments.flatMap((entry) => [
       ...(typeof entry.text === "string" ? [quoted(entry.text)] : []),
-      ...(typeof entry.comment === "string" ? typed(entry.comment, who) : []),
+      ...(typeof entry.comment === "string" ? typed(entry.comment, "unmarked") : []),
     ]),
     ...typed(meta.displayText, who),
   ])

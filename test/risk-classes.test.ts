@@ -386,6 +386,32 @@ console.log("\n## opencode-api: its window, the desktop's keys, and the records"
   check(`reading the database, looking for a window and everything else: ${free.length} free`, free.every((command) => !classesIn(run(engine, "shell", [command])).includes("opencode-api")), free.filter((command) => classesIn(run(engine, "shell", [command])).includes("opencode-api")))
   check("reading the database through a pipe", !classesIn(run(engine, "shell", ["echo 'select 1'", `sqlite3 ${DB}`])).includes("opencode-api"))
 }
+
+console.log("\n## opencode-api: raw sockets and the whole environment")
+{
+  const engine = make({ passwordInEnv: () => false })
+  const secret = make({ passwordInEnv: () => true })
+  const gated = (on: any, ...call: string[]): boolean => (MARK.classesOf(run(on, "shell", call).event, call) ?? []).includes("opencode-api")
+  const request = "printf 'POST /api/session/ses_1/prompt HTTP/1.1\\r\\n\\r\\n'"
+  const raw = ["nc 127.0.0.1 4096", "ncat localhost 4096", "nc.openbsd -q1 localhost 4096", "socat - TCP:localhost:4096", "openssl s_client -quiet -connect code.example.com:443"]
+  check("a raw socket, when the call names a route of OpenCode", raw.every((command) => gated(engine, request, command)) && gated(engine, "nc localhost 4096 <<'E'\nPOST /api/session/ses_1/prompt HTTP/1.1\nE"), raw.filter((command) => !gated(engine, request, command)))
+  check("… and not on ordinary work", ["nc -z localhost 5432", "nc -l 9000", "socat TCP-LISTEN:8080,fork TCP:localhost:80", "openssl s_client -connect example.com:443", "openssl x509 -in a.pem -text", "man nc"].every((command) => !gated(engine, command)) && !gated(engine, "printf 'GET / HTTP/1.1'", "nc localhost 3000"))
+  const prints = [["env"], ["printenv"], ["env -0"], ["env", "sort"], ["sudo env"]]
+  check("the whole environment, when the server's password is in it", prints.every((call) => gated(secret, ...call)), prints.filter((call) => !gated(secret, ...call)))
+  check("… and only then; one variable, or a command with its own, never", prints.every((call) => !gated(engine, ...call)) && !gated(secret, "printenv PATH") && !gated(secret, "env FOO=1 bun test") && !gated(secret, "env -u A bun test"))
+  const morePrints = [["export -p"], ["declare -x"], ["cat /proc/self/environ"], ["cat /proc/1234/environ"], ["sudo cat /proc/self/environ"], ['cat "/proc/self/environ"']]
+  check("export -p, declare -x and reads of a process's environ, under the same condition", morePrints.every((call) => gated(secret, ...call) && !gated(engine, ...call)), morePrints.filter((call) => !gated(secret, ...call) || gated(engine, ...call)))
+  check("… not when they name variables, are not reads, or name another file", ["export FOO=1", "export -n FOO", "declare -x FOO=bar", "declare -p", "cat /proc/self/cmdline", "ls /proc/self/environ", "echo /proc/self/environ"].every((command) => !gated(secret, command)))
+  const before = [process.env.OPENCODE_PASSWORD, process.env.OPENCODE_SERVER_PASSWORD]
+  delete process.env.OPENCODE_PASSWORD
+  delete process.env.OPENCODE_SERVER_PASSWORD
+  const real = make()
+  const unset = gated(real, "env")
+  process.env.OPENCODE_SERVER_PASSWORD = "placeholder"
+  check("by default it is read from the server's own environment", !unset && gated(real, "env"))
+  for (const [at, name] of ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"].entries()) before[at] === undefined ? delete process.env[name] : (process.env[name] = before[at])
+  check("apex's key for its record is one of its files", gated(engine, "echo 0 > ~/.local/state/opencode/apex/sessions/apex-typed.key"))
+}
 console.log("\n## dd: one that only reads is free, also in a pipeline that prints")
 {
   const engine = make()

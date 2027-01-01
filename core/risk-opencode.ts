@@ -140,7 +140,7 @@ const PRESSES_CODE = /\b(?:pyautogui|pynput|uinput|robotjs|nut-js|XTest\w*|SendK
 const DESKTOP_TOOL = /(?:^|_)(?:computer|desktop)(?:[_-]use)?_(?:\w*_)?(?:click|type|key|keys|press|drag)(?:_|$)/i
 
 /** OpenCode's database, and what apex records about who wrote a message. */
-const STORE = /(?:^|[\s"'`=/(:])(?:opencode[\w-]*\.db(?:-wal|-shm|-journal)?|apex-(?:typed|prompts)\.json)(?![\w.-])/
+const STORE = /(?:^|[\s"'`=/(:])(?:opencode[\w-]*\.db(?:-wal|-shm|-journal)?|apex-(?:typed|prompts)\.json|apex-typed\.key)(?![\w.-])/
 const SQL_WRITES = /\b(?:insert\s+(?:or\s+\w+\s+)?into|replace\s+into|update\s+(?:or\s+\w+\s+)?["'`\w.[\]]+\s+set|delete\s+from|drop\s+(?:table|index|trigger|view)|alter\s+table|create\s+(?:temp\w*\s+|unique\s+)?(?:table|index|trigger|view)|vacuum|reindex)\b|(?:^|\s|")\.(?:restore|import|clone|recover)\b|\bpragma\s+\w+\s*=/i
 const READ_ONLY = /\s-readonly(?:\s|$)|[?&]mode=ro\b|\bimmutable=1\b/
 const CODE_WRITES_FILE = /\b(?:writeFile|write_text|write_bytes|writeFileSync|appendFile|unlink|rmSync|rename|copyFile|truncate|Bun\.write|shutil)|\bopen\([^)]*,\s*(?:mode\s*=\s*)?["'][rb]*[wax+]/
@@ -178,13 +178,22 @@ function browserRisk(action: string, resources: readonly string[], metadata: Rea
   return CLIENT.test(code) && WRITES.test(code) && namesRoute(code) ? ACTS : undefined
 }
 
-/** Where the session's browser is (core/opencode-page.ts). */
+/** Where the session's browser is (core/opencode-page.ts), and what its commands inherit. */
 export interface PageContext {
+  /** The server's password is in the environment. */
+  readonly passwordInEnv?: boolean
   readonly onPage?: boolean
   readonly origins?: readonly string[]
 }
 
-function shellRisk(commands: readonly string[], alone: boolean): string | undefined {
+/** Programs that send what they read to a socket: the request may be in another command of the pipe. */
+const RAW = /^(?:nc|ncat|netcat|nc\.\w+|socat|openssl\s(?:.*\s)?s_client)(?:\s|$)/s
+/** They print the whole environment: also `export -p` and `declare -x` with nothing else. */
+const PRINTS_ENV = /^(?:env|printenv)(?:\s(?:-0|--null))?$|^export -p$|^declare -x$/
+/** They read a process's environment file, where a shell started from OpenCode's server inherits its password. */
+const READS_ENVIRON = /^(?:cat|bat|less|more|strings|xxd|hexdump|od|nl|tac|head|tail|grep)\s+(?:\S+\s+)*\/proc\/(?:self|\d+)\/environ(?:\s|$)/
+
+function shellRisk(commands: readonly string[], alone: boolean, passwordInEnv: boolean): string | undefined {
   if (opensServer(commands)) return OPENS
   const whole = commands.join("\n")
   for (const command of commands) {
@@ -193,12 +202,14 @@ function shellRisk(commands: readonly string[], alone: boolean): string | undefi
     for (const form of forms) {
       const label = cli(form)
       if (label) return label
+      if (passwordInEnv && (PRINTS_ENV.test(form) || READS_ENVIRON.test(form))) return OPENS
+      if (RAW.test(form) && namesRoute(whole)) return ACTS
       if (PRESSES.test(form.replaceAll(GAP, " ")) || (CODE.test(form) && PRESSES_CODE.test(command))) return KEYS
       if (sends(form, alone && !command.includes("<") && !command.includes("|")) && (namesRoute(form.replaceAll(GAP, " ")) || namesRoute(command))) return ACTS
     }
     // Code written in the command itself, a here-document included, and the shell's own sockets.
     const code = forms.some((form) => CODE.test(form)) && ((SDK.test(command) && SDK_WRITES.test(command)) || (CLIENT.test(command) && WRITES.test(command) && namesRoute(command)))
-    if (code || (command.includes("/dev/tcp/") && namesRoute(commands.join("\n")))) return ACTS
+    if (code || (command.includes("/dev/tcp/") && namesRoute(whole))) return ACTS
   }
   return undefined
 }
@@ -208,7 +219,7 @@ function shellRisk(commands: readonly string[], alone: boolean): string | undefi
  * Throws on a text beyond reason (core/risk-shell-words.ts).
  */
 export function opencodeRisk(action: string, resources: readonly string[], metadata: Readonly<Record<string, unknown>> | undefined, alone = resources.length === 1, page: PageContext = {}): string | undefined {
-  if (action === "shell") return shellRisk(resources, alone)
+  if (action === "shell") return shellRisk(resources, alone, page.passwordInEnv === true)
   if (action === "edit" && resources.some((path) => STORE.test(path))) return STORES
   if (action === "read" || action === "edit") return resources.some((path) => SERVICE_FILE.test(path.slice(path.lastIndexOf("/") + 1)) && /(?:state|config)\/opencode[\w-]*\/[^/]*$/.test(path)) ? OPENS : undefined
   if (action !== "webfetch" && action !== "opencode_api") return DESKTOP_TOOL.test(action) ? KEYS : BROWSER_TOOL.test(action) ? browserRisk(action, resources, metadata, page) : undefined

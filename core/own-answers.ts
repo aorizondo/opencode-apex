@@ -1,7 +1,7 @@
 /**
  * The person's own answers to permission prompts, for the advisor (docs/ADVISOR.md, "Who can authorise"). When he allows a risky call
- * himself, that answer stands for a quote of his words in later calls of the same kind: same risk classes and same program or tool, in the
- * same root session and its subagents. It replaces the quote and nothing else: the advisor still judges every call, sees what he allowed,
+ * himself, that answer stands for a quote of his words in later calls of the same kind: same risk classes, same program or tool and same
+ * folders outside the project, in the same root session and its subagents. It replaces the quote and nothing else: the advisor still judges every call, sees what he allowed,
  * and may leave it to him.
  *
  * OpenCode does not say who sent a reply, so an answer counts only when all of this holds:
@@ -11,13 +11,13 @@
  *   - no call that acts on OpenCode itself (core/risk-opencode.ts) was tried since his last message, in any session: a script it left
  *     running could have answered;
  *   - the call is not of a class whose allows are for one time (ONE_USE_CLASSES), nor `opencode-api`, nor set to `person`.
- * It ends with his next message (marked or not), any reject, such a call, APPROVAL_TTL_MS, or the process: nothing is written to disk.
+ * It ends with the next message of the root or of a subagent that is not known to come from apex or an automation, any reject, such a call, APPROVAL_TTL_MS, or the process: nothing is written to disk.
  *
  * Process-wide, like core/permission-record.ts: the hooks and the bus can be different instances of the plugin.
  */
 
 import { requestKey } from "./grants-stats.js"
-import { newestPrompt } from "./typed-ledger.js"
+import { newestPrompt, writtenSince } from "./typed-ledger.js"
 import { shownInWindow } from "./ui-presence.js"
 
 export const MIN_ANSWER_MS = 1000
@@ -45,15 +45,17 @@ interface Cell {
   readonly open: Map<string, AskedCall & { readonly at: number }>
   readonly apexReplies: Map<string, number>
   readonly approvals: Map<string, (Approval & { readonly prompt: number })[]>
+  /** Folders outside the project that OpenCode asked about, by tool call. It asks before it asks for the command itself. */
+  readonly outside: Map<string, readonly string[]>
   /** When a call that acts on OpenCode itself was last tried. */
   touched: number
   lastReply: number
 }
 
-const CELL = Symbol.for("apex.own-answers.v1")
+const CELL = Symbol.for("apex.own-answers.v2")
 function cell(): Cell {
   const holder = globalThis as Record<symbol, Cell | undefined>
-  return (holder[CELL] ??= { calls: new Map(), open: new Map(), apexReplies: new Map(), approvals: new Map(), touched: 0, lastReply: 0 })
+  return (holder[CELL] ??= { calls: new Map(), open: new Map(), apexReplies: new Map(), approvals: new Map(), outside: new Map(), touched: 0, lastReply: 0 })
 }
 
 function put<V>(map: Map<string, V>, key: string, value: V): void {
@@ -66,6 +68,25 @@ function put<V>(map: Map<string, V>, key: string, value: V): void {
 export function noteTouched(now: number = Date.now()): void {
   cell().touched = now
 }
+
+interface CallRef {
+  readonly sessionID: string
+  readonly source?: unknown
+}
+
+const callOf = ({ sessionID, source }: CallRef): string | undefined => {
+  const id = (source as { id?: unknown } | null | undefined)?.id
+  return typeof id === "string" ? `${sessionID}\n${id}` : undefined
+}
+
+/** OpenCode asked about folders outside the project (`external_directory`), whatever the answer. */
+export function noteOutside(event: CallRef & { readonly resources?: readonly string[] }): void {
+  const call = callOf(event)
+  if (call !== undefined) put(cell().outside, call, [...(cell().outside.get(call) ?? []), ...(event.resources ?? [])])
+}
+
+/** … for this same tool call. */
+export const outsideOf = (event: CallRef): readonly string[] => cell().outside.get(callOf(event) ?? "") ?? []
 
 /** The hook saw a call that may reach the person. */
 export function noteCall(event: { readonly sessionID: string; readonly source?: unknown; readonly action: string; readonly resources: readonly string[] }, call: AskedCall): void {
@@ -113,12 +134,15 @@ export async function noteAnswer(event: BusEvent, rootOf: (sessionID: string) =>
   put(state.approvals, asked.rootID, [...kept, { kind: asked.kind, what: asked.what, at: now, prompt }])
 }
 
-/** His own allow that stands for this kind of call now, if any. */
-export function approvalOf(rootID: string, kind: string | undefined, now: number = Date.now()): Approval | undefined {
+/** His own allow that stands for this kind of call now, if any. `rootOf`: what was written to a subagent of this root ends it too. */
+export async function approvalOf(rootID: string, kind: string | undefined, rootOf: (sessionID: string) => Promise<string>, now: number = Date.now()): Promise<Approval | undefined> {
   const state = cell()
   const prompt = newestPrompt(rootID)?.at
   if (kind === undefined || prompt === undefined || state.touched >= prompt) return undefined
-  return state.approvals.get(rootID)?.find((one) => one.kind === kind && one.prompt === prompt && now - one.at < APPROVAL_TTL_MS)
+  const found = state.approvals.get(rootID)?.find((one) => one.kind === kind && one.prompt === prompt && now - one.at < APPROVAL_TTL_MS)
+  if (!found) return undefined
+  for (const sessionID of writtenSince(found.at)) if ((await rootOf(sessionID)) === rootID) return undefined
+  return found
 }
 
 /** Test helper: forgets everything. */

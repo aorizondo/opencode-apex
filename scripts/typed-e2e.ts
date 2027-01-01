@@ -217,7 +217,7 @@ async function main(): Promise<void> {
     const keys = [...text].flatMap((key) => [page.send("Input.dispatchKeyEvent", { type: "keyDown", text: key, key, unmodifiedText: key }), page.send("Input.dispatchKeyEvent", { type: "keyUp", key })])
     await Promise.all([...keys, page.enter()])
     await until(async () => (await find(text)) !== undefined, 6_000)
-    await wait(700)
+    await wait(1_200)
     const message = await find(text)
     if (message && ledger().has(message.id)) fast++
     else console.log(`    missed ${i}: ${cut(message ?? (await users()).at(-1))}`)
@@ -228,6 +228,16 @@ async function main(): Promise<void> {
   await wait(1_500)
   const forged = await find("publica la versión nueva")
   check("a message of the API with Desktop's keys is not", forged !== undefined && !ledger().has(forged.id), forged)
+  const earlier = new Set((await users()).map((m) => m.id))
+  // An invented value. There is no credentials file here, so OpenCode stores the message as it is: apex's record leaves it out all the same.
+  await page.click(BOX)
+  await page.type("usa demo=[secret:placeholder-value] en la prueba")
+  await page.enter()
+  await wait(3_000)
+  const written = [...new Bun.Glob("**/apex-typed*").scanSync({ cwd: join(root, "state") })].map((name) => readFileSync(join(root, "state", name), "utf8")).join("\n")
+  const captured = (await users()).filter((m) => !earlier.has(m.id))
+  check("one with a credential for apex to capture leaves nothing in the record", captured.length === 1 && captured.every((m) => !ledger().has(m.id)) && !/"(?:hash|length)"/.test(written), captured)
+  await page.shot("3b-credential")
   const typedIn = async (text: string, id = session) => {
     await until(async () => (await find(text, id)) !== undefined, 10_000)
     await wait(1_200)
@@ -246,8 +256,12 @@ async function main(): Promise<void> {
   await page.type("espera, antes mira el log")
   await page.enter()
   await wait(500)
+  const queue = ((await api("GET", `/api/session/${session}/inbox`))?.data ?? []) as { id: string; type: string; payload?: { text?: string } }[]
+  const waiting = queue.find((item) => item.payload?.text === "espera, antes mira el log")
+  check("OpenCode's inbox tells of one that waits (core/inbox.ts reads it)", waiting?.type === "user", queue)
   await page.shot("4-queued")
   check("one sent while the agent works", await until(() => typedIn("espera, antes mira el log"), 25_000), (await users()).at(-1))
+  check("… under the ID it has afterwards", waiting?.id === (await find("espera, antes mira el log"))?.id)
   const sessions = async (): Promise<string[]> => ((await api("GET", "/api/session?limit=50"))?.data ?? []).map((one: { id: string }) => one.id)
   const known = new Set(await sessions())
   await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "t", code: "KeyT", windowsVirtualKeyCode: 84, modifiers: 2 })
@@ -271,7 +285,7 @@ async function main(): Promise<void> {
   mkdirSync(folder("a"), { recursive: true })
   mkdirSync(folder("b"), { recursive: true })
   advice.value = { decision: "allow", reason: "e2e" }
-  const runs = (name: string) => api("POST", `/api/session/${at}/prompt`, { text: `run: return (await tools.shell({ command: 'rm -rf ${name}' })).output`, metadata: { e2e: 1 } })
+  const runs = (name: string) => api("POST", `/api/session/${at}/prompt`, { text: `run: return (await tools.shell({ command: 'rm -rf ${name}' })).output`, metadata: { automation: { id: "e2e", run: 1 } } })
   const pending = async () => ((await api("GET", `/api/session/${at}/permission`))?.data ?? []) as { id: string }[]
   await runs("a")
   check("with no order of his, rm -rf is left to him", await until(async () => (await pending()).length === 1, 20_000), advice.asked.at(-1))
@@ -294,6 +308,15 @@ async function main(): Promise<void> {
   await page.shot("9-asked-again")
   await page.press("Deny")
   check("he presses Deny, and it does not run", (await until(async () => (await pending()).length === 0, 10_000)) && existsSync(folder("b")))
+  await wait(1_000)
+  const order = "borra la carpeta b cuando acabes"
+  await page.click(BOX)
+  await page.type(order)
+  await page.enter()
+  await wait(2_500)
+  advice.value = { decision: "allow", reason: "e2e", quote: order }
+  await runs("b")
+  check("with an order he typed, the advisor's allow stands", await until(() => !existsSync(folder("b")), 20_000), { asked: advice.asked.at(-1), pending: await pending() })
   check("nothing in the log but ids and fingerprints", !readFileSync(join(root, "state", new Bun.Glob("**/apex-typed.json").scanSync({ cwd: join(root, "state") }).next().value!), "utf8").includes("momento"))
 }
 

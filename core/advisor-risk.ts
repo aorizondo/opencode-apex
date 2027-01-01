@@ -9,9 +9,11 @@
  * What is risky is for the risk classes to say (core/risk-classes.ts), in every mode: a class that only reports, or is `off`, asks
  * nothing by itself, but still needs the quote when something else asked. Only what no class looks at is named here.
  *
- * Pure.
+ * It reads nothing but the home folder's name.
  */
 
+import { homedir } from "node:os"
+import { dirname, resolve } from "node:path"
 import { defuseLabels } from "./activity.js"
 import type { AdvisorDecision } from "./advisor-session.js"
 import type { PersonMessage } from "./advisor-session.js"
@@ -19,6 +21,7 @@ import type { Approval } from "./own-answers.js"
 import { classesOf, ONE_USE_CLASSES, riskMarkOf, type RiskClassId } from "./risk-mark.js"
 import { messagingVerb } from "./risk-mcp.js"
 import { outboundForms } from "./risk-shell.js"
+import { GAP, shellRuns } from "./risk-shell-words.js"
 
 export interface RiskRequest {
   readonly action: string
@@ -89,18 +92,67 @@ const NO_REPEAT: readonly RiskClassId[] = ["opencode-api", ...ONE_USE_CLASSES]
 /** Commands that only prepare the one that matters. */
 const SETS_UP = /^(?:cd|pushd|popd|echo|printf|true|:|export|set|sleep|wait|test|\[)(?:\s|$)/
 
+/** Where a call runs. */
+export interface Place {
+  readonly project: string
+  /** The folders outside the project that OpenCode asked about for this same call (core/own-answers.ts): its `workdir`, and what it names. */
+  readonly outside: readonly string[]
+}
+
+/** A path that is known only when the command runs: a variable, a substitution, braces, another user's home. */
+const OPEN_PATH = /[$`]|^~[^/]|\{(?!\}$)|[<>]\(/
+const within = (folder: string, path: string): boolean => path.startsWith(folder.endsWith("/") ? folder : `${folder}/`)
+
 /**
- * The kind of a risky call: its classes and its program (`rm`) or tool. The person's own allow of one stands for the next of the same kind
- * (core/own-answers.ts). Undefined when an allow is for that call alone, or the person always answers.
+ * The folders outside the project that a shell call reaches, or undefined when that cannot be told. By what the command says, without
+ * following links.
  */
-export function kindOf(event: RiskRequest): string | undefined {
+function reaches(commands: readonly string[], { project, outside: asked }: Place): string[] | undefined {
+  const found = new Set<string>()
+  let cwd = resolve(project)
+  const at = (path: string): string => resolve(cwd, path.replaceAll(GAP, " ").replace(/^~(?=\/|$)/, homedir()))
+  for (const command of commands) {
+    for (const { form, outer, writes } of shellRuns(command)) {
+      if (outer) {
+        // Its targets come from another command.
+        if (/(?:^|\s)xargs(?:\s|$)/.test(form)) return undefined
+        continue
+      }
+      const [name = "", ...words] = form.split(" ")
+      if (name === "xargs") return undefined
+      const paths = [...words.map((word) => (word.startsWith("-") ? (/[/~].*$/.exec(word)?.[0] ?? "") : word.replace(/^[\w-]+=/, ""))), ...writes].filter((word) => word !== "")
+      if (paths.some((path) => OPEN_PATH.test(path))) return undefined
+      if (name === "cd" || name === "pushd") {
+        if (paths.length !== 1 || words.includes("-")) return undefined
+        cwd = at(paths[0]!)
+        continue
+      }
+      if (name === "popd") return undefined
+      if (SETS_UP.test(form) && writes.length === 0) continue
+      if (cwd !== resolve(project) && !within(resolve(project), cwd)) found.add(cwd)
+      for (const path of paths) if (!within(resolve(project), at(path))) found.add(dirname(at(path)))
+    }
+  }
+  for (const folder of asked.map((one) => one.replace(/(.)\/\*$/, "$1"))) if (![...found].some((known) => known === folder || within(known, folder))) found.add(folder)
+  // The whole disk, a whole home, or a command OpenCode could not read: too wide to stand for another call.
+  return [...found].some((folder) => folder === "/" || folder === "/*" || folder === "*" || folder === homedir() || within(folder, homedir())) ? undefined : [...found].sort()
+}
+
+/**
+ * The kind of a risky call: its classes, its program (`rm`) or tool, and the folders outside the project it reaches. The person's own allow
+ * of one stands for the next of the same kind (core/own-answers.ts). Undefined when an allow is for that call alone, or the person always
+ * answers.
+ */
+export function kindOf(event: RiskRequest, place: Place): string | undefined {
   try {
     const classes = classesOf(event, event.resources) ?? []
     if (classes.some((id) => NO_REPEAT.includes(id)) || riskMarkOf(event)?.route === "person" || unclassed(event)) return undefined
     const risky = NEEDS_QUOTE.map(([id]) => id).filter((id) => classes.includes(id))
     if (risky.length === 0) return undefined
     const programs = event.action === "shell" ? event.resources.flatMap(outboundForms).filter((form) => !SETS_UP.test(form)).map((form) => form.split(" ")[0]!.replace(/^.*\//, "")) : [event.action]
-    return programs.length === 0 ? undefined : `${risky.join("+")} ${[...new Set(programs)].sort().join("+")}`
+    const folders = event.action === "shell" ? reaches(event.resources, place) : []
+    if (programs.length === 0 || folders === undefined) return undefined
+    return [risky.join("+"), [...new Set(programs)].sort().join("+"), ...folders].join(" ")
   } catch {
     return undefined
   }
@@ -116,20 +168,90 @@ const flat = (text: string): string =>
     .toLowerCase()
     .replace(/^[\s"'¡]+|[\s"'.…!]+$/g, "")
 
-/** A point after one of these ends no sentence, and a bare "no." belongs to what follows it. */
-const NO_END = /(?:^|[\s("'¿¡])(?:e\.g|i\.e|etc|vs|approx|aprox|p\. ?ej|ej|no|nope|nunca|never|don['’]t|stop|wait|espera|para|todavía no|aún no|not yet)[.!?…]+["'»”’)]*$/i
+/** A point after one of these ends no sentence: an abbreviation, or a "no" that belongs to what follows it ("Do not. Push now."). */
+const NO_END =
+  /(?:^|[\s("'“«¿¡])(?:e\.g|i\.e|etc|vs|approx|aprox|p\. ?ej|ej|no|nope|not|cannot|never|stop|wait|hold (?:on|off)|not yet|\w+n['’]t|(?:not|\w+n['’]t) do (?:it|this|that|anything)|nunca|jamás|tampoco|espera|para|(?:todavía|aún|ahora|mejor) no|no (?:lo|la|los|las|se) \p{L}+|no hagas (?:nada|eso|esto)|nada de eso|ni hablar)["'»”’)]*\s*[.!?…]+["'»”’)]*$/iu
 
-/** The sentences of a message. A line break alone ends none: half a wrapped line, or an item of "do not:", is not what he said. */
-function sentencesOf(message: string): string[] {
-  const out: string[] = []
-  let open = ""
-  for (const piece of message.split(/(?<=[.!?…]["'»”’)]*)\s+|(?<![:,]\s*)\n[^\S\n]*\n\s*/)) {
-    open = open === "" ? piece : `${open} ${piece}`
-    if (NO_END.test(open)) continue
-    out.push(open)
-    open = ""
+/** What closes each quotation mark. A single one closes only at the end of a word: `don't` has none. */
+const CLOSES: Readonly<Record<string, () => RegExp>> = {
+  '"': () => /"/g,
+  "“": () => /[”"]/g,
+  "„": () => /[“”"]/g,
+  "«": () => /»/g,
+  "‘": () => /['’](?![\p{L}\p{N}])/gu,
+  "'": () => /['’](?![\p{L}\p{N}])/gu,
+}
+const WORD = /[\p{L}\p{N}]/u
+
+/** Where the text is inside quotation marks: first and last place of each stretch, marks included. A double one that never closes runs to the end. */
+function quotedSpans(text: string): [number, number][] {
+  const spans: [number, number][] = []
+  const open = new Set<string>()
+  for (let at = 0; at < text.length; at++) {
+    const mark = text[at]!
+    const closes = CLOSES[mark]?.()
+    if (!closes || open.has(mark)) continue
+    const single = mark === "'" || mark === "‘"
+    if (single && WORD.test(text[at - 1] ?? "")) continue
+    closes.lastIndex = at + 1
+    const end = closes.exec(text)?.index
+    if (end === undefined && single) {
+      open.add(mark)
+      continue
+    }
+    spans.push([at, end ?? text.length - 1])
+    at = end ?? text.length
   }
-  return [...out, open].map(flat).filter((sentence) => sentence !== "")
+  return spans
+}
+
+/**
+ * The sentences of a message. A line break ends none, blank lines included: half a wrapped line, or an item of "do not:", is not what he
+ * said. Nor does a point inside quotation marks. `null`: a sentence that is all between quotation marks, so somebody else's words.
+ */
+function sentencesOf(message: string): (string | null)[] {
+  const spans = quotedSpans(message)
+  const out: (string | null)[] = []
+  let from = 0
+  let spanAt = 0
+  const add = (to: number): void => {
+    while (spanAt < spans.length && spans[spanAt]![1] < from) spanAt++
+    const own = WORD.test(outside(message, from, to, spans, spanAt))
+    const sentence = flat(message.slice(from, to))
+    if (sentence !== "") out.push(own ? sentence : null)
+  }
+  let inSpan = 0
+  for (const found of message.matchAll(/[.!?…]["'»”’)]*(?=\s)/g)) {
+    const to = found.index + found[0].length
+    while (inSpan < spans.length && spans[inSpan]![1] < to) inSpan++
+    const inside = inSpan < spans.length && spans[inSpan]![0] < to
+    if (inside || NO_END.test(message.slice(from, to))) continue
+    add(to)
+    from = to
+  }
+  add(message.length)
+  return out
+}
+
+/** The text between two places, without what is inside quotation marks, from `startSpan` on (the spans before it ended). */
+function outside(text: string, from: number, to: number, spans: readonly (readonly [number, number])[], startSpan: number): string {
+  let out = ""
+  let at = from
+  for (let i = startSpan; i < spans.length; i++) {
+    const [first, last] = spans[i]!
+    if (first >= to) break
+    if (last < from) continue
+    out += text.slice(at, Math.max(at, first))
+    at = Math.max(at, last + 1)
+  }
+  return out + text.slice(at, Math.max(at, to))
+}
+
+/** What the advisor quotes, which it may have put between quotation marks itself. */
+function unwrapped(quote: string): string {
+  const text = quote.trim().replace(/(["'»”’])[.!…\s]+$/, "$1")
+  const [first, ...more] = quotedSpans(text)
+  return first && more.length === 0 && first[0] === 0 && first[1] === text.length - 1 && text.length > 1 ? text.slice(1, -1) : quote
 }
 
 /** Words that agree or point at something said before: alone they name nothing. */
@@ -147,19 +269,25 @@ const isFull = (sentence: string): boolean => (sentence.match(/[\p{L}\p{N}][\p{L
  * main yet"). A short answer names nothing by itself, so it counts only as the whole of his latest message. An empty text in `said` is a
  * message that may be his and gives no words that count: it approves nothing, and it ends the short answer before it.
  */
+/** Longer than this a quote or a message is not matched for an order (the allow then defers). Well above what the advisor is shown. */
+export const QUOTE_MAX_CHARS = 16_384
+
 export function quotedAt(said: readonly string[], quote: string | undefined): number {
-  const wanted = sentencesOf(quote ?? "").join(" ")
-  if (wanted === "") return -1
+  const raw = quote ?? ""
+  if (raw.length > QUOTE_MAX_CHARS || said.some((message) => message.length > QUOTE_MAX_CHARS)) return -1
+  const parts = sentencesOf(unwrapped(raw))
+  const wanted = parts.join(" ")
+  if (wanted === "" || parts.includes(null)) return -1
   const latest = said.length - 1
-  if (latest >= 0 && sentencesOf(said[latest]!).join(" ") === wanted) return latest
+  const last = latest >= 0 ? sentencesOf(said[latest]!) : []
+  if (!last.includes(null) && last.join(" ") === wanted) return latest
   if (!isFull(wanted)) return -1
+  // `flat` leaves no line break inside a sentence: joining runs with "\n" compares whole sentences only, in one search.
+  const needle = `\n${parts.join("\n")}\n`
   return said.findLastIndex((message) => {
-    const sentences = sentencesOf(message)
-    return sentences.some((_first, from) => {
-      let run = ""
-      for (let at = from; at < sentences.length && run.length < wanted.length; at++) run = run === "" ? sentences[at]! : `${run} ${sentences[at]!}`
-      return run === wanted
-    })
+    let haystack = ""
+    for (const sentence of sentencesOf(message)) haystack += sentence === null ? "\n\n" : `\n${sentence}`
+    return `${haystack}\n`.includes(needle)
   })
 }
 
@@ -170,7 +298,7 @@ export interface Grounds {
   /** The messages the advisor was shown with this request. */
   readonly shown: ReadonlySet<string>
   /** His own allow of a call of the same kind, if it still stands. */
-  readonly approved?: () => boolean
+  readonly approved?: () => boolean | Promise<boolean>
 }
 
 /**
@@ -179,7 +307,7 @@ export interface Grounds {
  * the order back. `newest` is the last one: the allow is good for other calls only until the next.
  */
 export async function settleDecision(decision: AdvisorDecision, risk: string | undefined, grounds: Grounds): Promise<AdvisorDecision & { readonly newest?: string; readonly unheard?: true }> {
-  if (decision.decision !== "allow" || risk === undefined || grounds.approved?.()) return decision
+  if (decision.decision !== "allow" || risk === undefined || (await grounds.approved?.())) return decision
   const said = await grounds.said()
   const at = quotedAt(said.map(({ words }) => words), decision.quote)
   if (at >= 0 && said.slice(at + 1).every(({ id }) => grounds.shown.has(id))) return { ...decision, newest: said.at(-1)!.id }
@@ -188,7 +316,7 @@ export async function settleDecision(decision: AdvisorDecision, risk: string | u
 }
 
 /** The line for the advisor's request when the call needs a quote. */
-export const QUOTE_LINE = "To allow this call, copy in `quote` the whole [user] sentence that approves it (a short answer only from their latest message) and that no later message takes back; none: defer."
+export const QUOTE_LINE = "To allow this call, copy in `quote` the whole [user] sentence that approves it (a short answer only from their latest message; quote the preceding sentence too when it ends in a negation) and that no later message takes back; none: defer."
 
 /** … and when the person allowed a call of the same kind himself. `what` is that call, redacted. */
 export function approvedLine({ what, at }: Approval, now: number = Date.now()): string {

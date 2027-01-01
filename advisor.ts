@@ -54,7 +54,7 @@ import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import { DEFAULT_ACTIVITY_CHARS, defuseLabels } from "./core/activity.js"
 import { approvedLine, kindOf, QUOTE_LINE, riskOf, settleDecision } from "./core/advisor-risk.js"
-import { approvalOf, noteAnswer, noteCall } from "./core/own-answers.js"
+import { approvalOf, noteAnswer, noteCall, outsideOf } from "./core/own-answers.js"
 import { noteUnheard } from "./core/typed-notice.js"
 import { ADVISOR_PLAN_MAX_CHARS, advisorGoalLine, advisorPlanBlock, advisorPlanOfRoot, type AdvisorPlan } from "./plan.js"
 import {
@@ -1507,7 +1507,7 @@ export function register(
         }
         const classed = risk !== undefined && !isForcedAsk(e)
         // If it reaches the person, his answer may stand for the next of the same kind (core/own-answers.ts).
-        const kind = kindOf(e)
+        const kind = kindOf(e, { project: ctx.location?.directory ?? process.cwd(), outside: outsideOf(e) })
         if (e.effect === "ask") noteCall(e, { rootID: await resolveRootSessionID(ctx, e.sessionID), kind, what: whatOf(e) })
 
         // Filtro de acciones; por defecto solo cuando el usuario no resolvió ("ask"). A risk class skips the filter.
@@ -1577,7 +1577,7 @@ export function register(
         const once = isOneUse(e)
         const cached = cache.get(cacheKey)
         const reusable = cached?.verdict !== "allow" || (!once && (needsWords === undefined || e.effect === "allow" || cached.newest !== undefined))
-        // Any message since that may be his can take the order back.
+        // Any message since can take the order back, unless apex or an automation sent it.
         const stillLast = async (newest: string): Promise<boolean> => (await personWords(ctx, rootID)).at(-1)?.id === newest
         if (cached && reusable && Date.now() - cached.timestamp < CACHE_TTL_MS && (cached.verdict !== "allow" || needsWords === undefined || e.effect === "allow" || (await stillLast(cached.newest!)))) {
           const before = e.effect
@@ -1599,7 +1599,8 @@ export function register(
         const conversation = conversationContext
           ? await readConversation(ctx, { rootID, redact, maxMessages: conversationMessages, ...(words ? RISKY_CONVERSATION : {}) })
           : undefined
-        const approval = words ? approvalOf(rootID, kind) : undefined
+        const rootOf = (sessionID: string) => resolveRootSessionID(ctx, sessionID)
+        const approval = words ? await approvalOf(rootID, kind, rootOf) : undefined
 
         // Fresh activity of the tree: only when a decision is asked. A cache hit does not advance
         // the cursor, so what the advisor has not seen stays pending.
@@ -1659,7 +1660,7 @@ export function register(
                 said: () => personWords(ctx, rootID, redact),
                 shown: conversation?.shown ?? new Set(),
                 // Read again: he may have written, or said no, while the advisor thought.
-                approved: () => approval !== undefined && approvalOf(rootID, kind)?.at === approval.at,
+                approved: async () => approval !== undefined && (await approvalOf(rootID, kind, rootOf))?.at === approval.at,
               })
         if (decision.unheard) void noteUnheard(ctx, rootID)
         if (decision.decision === "defer") {

@@ -45,7 +45,7 @@ import { notePermissionReason } from "./permission-record.js"
 import { ENFORCED_CLASSES, markOneUse, markRisk, ONE_USE_CLASSES, RISK_CLASSES, setClassifier, type RiskClassId, type RiskMark } from "./risk-mark.js"
 import { classifyMcpTool, mcpNamespace, messagingVerb } from "./risk-mcp.js"
 import { BROWSER_TOOL, onOpenCodePage } from "./opencode-page.js"
-import { noteTouched } from "./own-answers.js"
+import { noteOutside, noteTouched } from "./own-answers.js"
 import { opencodeRisk } from "./risk-opencode.js"
 import { recordRisk } from "./risk-report.js"
 import { credentialCommand, credentialPath, deployCommand, destructivePattern, isLoopbackUrl, messagingCommand, pipedDownload, publishCommand, uploadCommand } from "./risk-shell.js"
@@ -116,6 +116,8 @@ export interface RiskEngineOptions {
   readonly tempDir: string
   /** The addresses OpenCode answers at (core/opencode-page.ts), read when asked. */
   readonly origins?: () => readonly string[]
+  /** Is the server's password in the environment that commands inherit? Read when asked. Default: this process, which is the server. */
+  readonly passwordInEnv?: () => boolean
 }
 
 export interface RiskEngine {
@@ -164,6 +166,8 @@ const NATIVE: ReadonlySet<string> = new Set(["shell", "external_directory", "rea
 
 const WRITE_METHODS = /^(?:POST|PUT|PATCH|DELETE)$/i
 
+const passwordInEnv = (): boolean => Boolean(process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD)
+
 export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
   const own = new Set(options.ownServers.map(mcpNamespace))
   const enforced = (id: RiskClassId): boolean => options.modes[id] === "advisor" || options.modes[id] === "person"
@@ -200,6 +204,7 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
   const onOpenCode = (query: RiskQuery, resources: readonly string[]): string | undefined =>
     opencodeRisk(query.action, resources, query.metadata, query.resources.length === 1, {
       onPage: query.onPage === true,
+      passwordInEnv: (options.passwordInEnv ?? passwordInEnv)(),
       // Only a browser tool is asked where it goes.
       ...(BROWSER_TOOL.test(query.action) ? { origins: options.origins?.() ?? [] } : {}),
     })
@@ -338,6 +343,8 @@ export function createRiskEngine(options: RiskEngineOptions): RiskEngine {
 export interface RiskEvent {
   readonly sessionID: string
   readonly agent?: string
+  /** The tool call it belongs to. */
+  readonly source?: unknown
   readonly action: string
   readonly resources?: readonly string[]
   readonly metadata?: Readonly<Record<string, unknown>>
@@ -359,6 +366,7 @@ export function applyRiskClasses(
   const before = event.effect
   if (before === "deny") return null
   const resources = event.resources ?? []
+  if (event.action === "external_directory") noteOutside(event)
   const query: RiskQuery = { agent: event.agent, action: event.action, resources, incoming: before, metadata: event.metadata, onPage: onOpenCodePage(event.sessionID) }
   markTouched(engine, query)
   setClassifier(event, (some) => engine.classes({ ...query, resources: some }))

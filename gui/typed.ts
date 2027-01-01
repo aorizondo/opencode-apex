@@ -48,7 +48,8 @@ export function attachTyped(ctx: WindowCtx): void {
   Composer.Submitted.Connect((event) => {
     const route = App.Route()
     const sessionID = event.sessionId ?? (route.kind === "session" ? route.sessionId : undefined)
-    if (sessionID) send({ sessionID, ...typedPrint(last) }, event.directory ?? route.directory)
+    // A credential that apex takes out of the message: nothing made from it leaves the window.
+    if (sessionID && !last.includes("[secret:")) send({ sessionID, ...typedPrint(last) }, event.directory ?? route.directory)
     last = ""
   })
   const hello = (): void => {

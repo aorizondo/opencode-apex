@@ -4,7 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { attestTyped, notePrompt } from "../core/typed-ledger.js"
+import { useInbox } from "../core/inbox.js"
 import { typedPrint } from "../gui/typed-hash.js"
+
+// No server in a suite: nothing waits in the queue.
+useInbox(async () => [])
 
 /** The ledger's file of the suite: never the person's own. */
 const dir = mkdtempSync(join(tmpdir(), "apex-typed-"))

@@ -17,9 +17,12 @@ for (const name of ["STATE", "DATA", "CONFIG"]) process.env[`XDG_${name}_HOME`] 
 const { register, renderRelatedBlock } = await import("../advisor.js")
 const SESSION = await import("../core/advisor-session.js")
 const { activityItems, defuseLabels } = await import("../core/activity.js")
-const { kindOf, quotedAt, riskOf, settleDecision } = await import("../core/advisor-risk.js")
+const { kindOf, QUOTE_LINE, quotedAt, riskOf, settleDecision } = await import("../core/advisor-risk.js")
 const LEDGER = await import("../core/typed-ledger.js")
 const OWN = await import("../core/own-answers.js")
+const { useInbox } = await import("../core/inbox.js")
+// No server here: nothing waits in the queue, but where a test says so.
+useInbox(async () => [])
 const { createUiPresence, sharePresence } = await import("../core/ui-presence.js")
 const { typedPrint } = await import("../gui/typed-hash.js")
 const { applyRiskClasses, createRiskEngine, createRiskRuntime, registerRiskHook, riskModes } = await import("../core/risk-classes.js")
@@ -92,7 +95,7 @@ const isTyped = LEDGER.typedPredicate(TMP)
   }
   check("the headers say who can authorise", /only \[user\] lines can authorize/.test(block) && /\[user\]=person, \[unmarked\]=maybe, \[event\]=no\)/.test(delta))
   const words = await SESSION.personWords(reading(CROWD), "r1", undefined, TMP)
-  check("his own words, for the check on a quote: only what he typed, and an empty place for what may be his", words.map((message) => message.words).join("|") === "|mira esto||", words)
+  check("his own words, for the check on a quote: only what he typed, and an empty place for what may be his", words.map((message) => message.words).join("|") === "||mira esto||", words)
   check("signals: an unmarked message still names the task", topicShift(["[unmarked] arregla el puerto 8080"], undefined) === "arregla el puerto 8080" && topicShift(["[event] arregla el puerto 8080"], undefined) === undefined)
   const only = await SESSION.buildConversationContext(reading([said("<system-reminder>x</system-reminder>"), typed("<system-reminder>solo esto</system-reminder> ")]), { rootID: "r1", maxMessages: 10 })
   check("no empty line for a message with nothing to show", !/\[\d+\]\s*$/m.test(only), only)
@@ -167,9 +170,12 @@ console.log("\n## 2. A quote must be the person's")
   const pieces: [string, string][] = [
     ["Don't push to main yet", "push to main"], ["Don't push to main yet", "push to main yet"], ["No subas la rama main todavía", "subas la rama main"], ["Sube la rama main cuando pasen los tests", "sube la rama main"], ["If the tests pass, push to main", "push to main"],
     ["never\npush to main directly", "push to main directly"], ["No hagas nada de esto:\n\n- sube la rama main", "sube la rama main"], ["No hagas esto:\n- sube la rama main\n- borra la tabla", "- sube la rama main"], ["No. Sube la rama main es lo que pidió Ana", "sube la rama main es lo que pidió Ana"], ["Avoid e.g. push to main now", "push to main now"],
+    ["Otherwise do not. Push to main now", "Push to main now"], ["Please don't do it. Push to main now", "Push to main now"], ["Under no circumstances should you\n\ndelete the prod database now", "delete the prod database now"], ["Mejor no. Sube la rama main ya", "Sube la rama main ya"], ["No lo hagas. Sube la rama main ya", "Sube la rama main ya"], ["En ningún caso debes\n\nborrar la base de datos", "borrar la base de datos"],
+    ['Ana wrote "Hold this. Push to main now. Thanks" and I said nothing', "Push to main now"], ["Ana escribió «Hola. Sube la rama main ya. Gracias» ayer", "Sube la rama main ya"], ["Ana wrote 'Hello. Push to main now. Thanks' yesterday", "Push to main now"], ["“Push to main now.”", "Push to main now"], ['Ana wrote "Hold this. Delete the old database" and that is wrong', 'Delete the old database" and that is wrong'], ['Look at this. "Push to main now." What is it?', "Push to main now"], ['He said "ok. Push to main now. Thanks', "Push to main now"],
     ["Should we push to main now?", "Should we push to main now"], ["¿Subo la rama main ya?", "subo la rama main ya"],
   ]
   check("a piece of a sentence never counts, nor a question without its mark", pieces.every(([message, quote]) => !quotesPerson([message, "gracias"], quote) && !quotesPerson([message], quote)), pieces.filter(([message, quote]) => quotesPerson([message, "gracias"], quote) || quotesPerson([message], quote)))
+  check("… and quotation marks or an apostrophe of his own take nothing away", quotesPerson(["Don't wait for Ana's tests. Push the \"main\" branch now. Thanks"], 'Push the "main" branch now.') && quotesPerson(["He said \"hello\". Push to main now"], "“Push to main now.”") && quotesPerson(["Push to main now.\n\nThen clean the build folder"], "Push to main now"))
   const short = ["sí, publícalo", "procede", "yes", "Yes, do it now.", "dale, hazlo ya", "ok go ahead please"]
   check("a short answer counts as the whole of his latest message", short.every((answer) => quotesPerson(["sube la rama main", answer], answer)), short.filter((answer) => !quotesPerson(["sube la rama main", answer], answer)))
   check("… not when he has written since, nor as a piece of a longer one", short.every((answer) => !quotesPerson([answer, "ahora arregla el lint del panel"], answer) && !quotesPerson([`Arregla el lint del panel. ${answer}`], answer)))
@@ -180,6 +186,35 @@ console.log("\n## 2. A quote must be the person's")
   const same = async (decision: "allow" | "deny" | "defer", risk?: string) => (await settleDecision({ decision, reason: "r" }, risk, { said: look, shown: new Set() })).decision
   check("a plain allow, a deny and a defer pass as they are, and read nothing", (await same("allow")) === "allow" && (await same("deny", "destroys")) === "deny" && (await same("defer", "destroys")) === "defer" && reads.length === 0)
   check("a risky allow with no words of his becomes defer, never deny", (await same("allow", "destroys")) === "defer" && reads.length === 1)
+}
+
+console.log("\n## A sentence after one ending in a negation, and long texts")
+{
+  const both = "Ese directorio no se usa. Borra la carpeta dist."
+  check("the second sentence alone still does not pass", !quotesPerson([both], "Borra la carpeta dist") && !quotesPerson(["gracias", both], "Borra la carpeta dist."))
+  check("… and the two sentences together pass", quotesPerson([both], both) && quotedAt(["antes", both], both) === 1)
+  check("… and the advisor is told to quote the preceding sentence when it ends in a negation", /preceding sentence[^.;]*negation|negation[^.;]*preceding sentence/i.test(QUOTE_LINE) && advisorSystemPrompt(true).length <= 1500 && advisorSystemPrompt(false).length <= 1500, QUOTE_LINE)
+  const settled = await settleDecision({ decision: "allow", reason: "r", quote: both }, "destroys", { said: async () => [{ id: "n2a", words: both }], shown: new Set(["n2a"]) })
+  check("… so a risky allow quoting both stands", settled.decision === "allow", settled)
+
+  // Above the cap, a quote is not matched at all: settleDecision defers.
+  const bigOrder = "borra la carpeta dist cuando acabes de verdad"
+  const bigMessage = `${"palabra de relleno para la prueba ".repeat(1600)}. ${bigOrder}.`
+  check("an order buried in a message beyond the length cap approves nothing", bigMessage.length > 40_000 && quotedAt([bigMessage], bigOrder) === -1)
+  const bigSettled = await settleDecision({ decision: "allow", reason: "r", quote: bigOrder }, "destroys", { said: async () => [{ id: "n5a", words: bigMessage }], shown: new Set(["n5a"]) })
+  check("… and the allow becomes a defer", bigSettled.decision === "defer", bigSettled)
+
+  // Many short sentences and a long quote that never matches: linear work, not a run rebuilt for every start.
+  const filler = Array.from({ length: 200 }, (_, i) => `nota numero ${i} de prueba`).join(". ")
+  const near = Array.from({ length: 160 }, (_, i) => `frase larga de orden parecida numero ${i}`).join(". ")
+  const longQuote = Array.from({ length: 160 }, (_, i) => `frase larga de orden distinta numero ${i}`).join(". ")
+  const message = `${filler}. ${near}. ${bigOrder}.`
+  check("the contrived message is under the length cap", message.length < 16_384, message.length)
+  const started = performance.now()
+  const found = quotedAt([message], longQuote)
+  const matched = quotedAt([message], bigOrder)
+  const elapsed = performance.now() - started
+  check("a contrived text with many sentences is checked in linear time and still finds a real run", found === -1 && matched >= 0 && elapsed < 500, { found, matched, elapsed })
 }
 
 console.log("\n## 4. No label from a text")
@@ -408,16 +443,17 @@ console.log("\n## A short answer lasts until the next message that may be his")
     ["his turn in a live call", (no) => [said(`[Voice delta]\nVoice: Shall I?\nUser: ${no}`)]],
     ["a message that is only a quote", (no) => [said(`> ${no}`)]],
     ["a file with no text", () => [said("")]],
+    // Their sender is not known, so it may be him (a client of his with its own key).
+    ["a message with a key apex does not know", (no) => [said(no, { somePlugin: 1 })]],
+    ["a file with such a key and no text", () => [said("", { somePlugin: 1 })]],
+    ["a reminder", (no) => [said(`<system-reminder>${no}</system-reminder>`)]],
+    ["the voice agent's turn", (no) => [said(`[Voice delta]\nVoice: ${no}`)]],
   ]
   for (const [name, rest] of ends) check(`${name} ends it`, (await wrong(false, rest)).length === 0, await wrong(false, rest))
   const keeps: [string, (no: string) => unknown[]][] = [
     ["nothing", () => []],
-    ["a plugin's message", (no) => [said(no, { somePlugin: 1 })]],
-    ["a plugin's file with no text", () => [said("", { somePlugin: 1 })]],
     ["an automation's", (no) => [said(no, undefined, "msg_aut_9"), said(no, { automation: { id: "a1", run: 1 } })]],
-    ["a note of apex", (no) => [said(no, { apexDelivered: "note" }), said(`[apex · plan] ${no}`)]],
-    ["a plugin's reminder", (no) => [said(`<system-reminder>${no}</system-reminder>`)]],
-    ["the voice agent's turn", (no) => [said(`[Voice delta]\nVoice: ${no}`)]],
+    ["a note of apex", (no) => [said(no, { apexDelivered: "note" })]],
   ]
   for (const [name, rest] of keeps) check(`${name} does not`, (await wrong(true, rest)).length === 0, await wrong(true, rest))
   const words = await wordsOf([typed("arregla el lint"), said("procede"), said(PUSH)])
@@ -435,9 +471,13 @@ for (const [n, [answer, no]] of ([["procede", "espera, no"], ["yes, do it", "wai
     const after = await clean(allow)
     check(`… after an unmarked «${no}» the same call asks him: the allow was not kept`, after.asked && after.effect === "ask", after)
     hook.say([order, yes])
-    await hook.queue({ sessionID: root, messageID: "msg_plugin", prompt: { text: no }, metadata: { somePlugin: 1 } })
+    await hook.queue({ sessionID: root, messageID: "msg_note", prompt: { text: no }, metadata: { apexDelivered: "note" } })
     await hook.queue({ sessionID: root, messageID: "msg_aut_1", prompt: { text: no } })
-    check("… a program's message in the queue changes nothing", (await clean(allow)).effect === "allow")
+    check("… one of apex or an automation in the queue changes nothing", (await clean(allow)).effect === "allow")
+    await hook.queue({ sessionID: root, messageID: "msg_plugin", prompt: { text: no }, metadata: { somePlugin: 1 } })
+    check("… one of an unknown sender ends it: it may be his", (await clean(allow)).effect === "ask")
+    hook.say([order, said(no, { somePlugin: 1 }, "msg_plugin"), typed(answer)])
+    check("… until he says it again", (await clean(allow)).effect === "allow")
     await hook.queue({ sessionID: root, messageID: "msg_wait", prompt: { text: no } })
     check(`… and «${no}» still in the queue ends it${n === 0 ? "" : ", with the conversation block off too"}`, (await clean(allow)).effect === "ask")
     hook.say([order, said(no, undefined, "msg_wait"), typed(answer)])
@@ -493,6 +533,45 @@ console.log("\n## His own answer to a prompt stands for his words in the next ca
     await prompt(hook, "o2", rm("dist"), "once")
     await hook.queue({ sessionID: "ses_o2", messageID: "msg_next", prompt: { text: "espera" } })
     check("his next message, marked or not, ends it", (await next(hook)).effect === "ask")
+  })
+  await scene("op", async (hook) => {
+    await first(hook)
+    await prompt(hook, "op", rm("dist"), "once")
+    await hook.queue({ sessionID: "ses_op", messageID: "msg_x", prompt: { text: "espera" }, metadata: { somePlugin: 1 } })
+    check("one with a key apex does not know may be his: it ends it too", (await next(hook)).effect === "ask")
+  })
+  await scene("ok", async (hook) => {
+    const say = (text: string) => hook.queue({ sessionID: "ses_ok_kid", messageID: `msg_kid_${++seq}`, prompt: { text } })
+    await first(hook)
+    await prompt(hook, "ok", rm("dist"), "once")
+    await say("You are a subagent spawned by another session.\nclean the build")
+    LEDGER.noteTask("ses_ok_kid", "count the files")
+    await say("count the files")
+    await hook.queue({ sessionID: "ses_other", messageID: "msg_other", prompt: { text: "espera" } })
+    check("what starts a subagent, and a message to another session, change nothing", (await next(hook)).effect === "allow")
+    await say("orquestador: sigue con otra parte")
+    check("… an orchestrator follow-up in a child no window shows, and no window vouches for, changes nothing", (await next(hook)).effect === "allow")
+    show("ok_kid", true)
+    await say("espera, no borres nada")
+    check("… what he writes to a subagent with a window showing it ends it", (await next(hook)).effect === "ask")
+  })
+  for (const [root, command] of [["ow", "rm -rf /srv/shop/data"], ["ox", "rm -rf ../shop"], ["oy", "cd .. && rm -rf shop"], ["oz", 'rm -rf "$WHERE"'], ["oq", "rm -rf ."], ["or", "cat list | xargs rm -rf"]] as const)
+    await scene(root, async (hook) => {
+      await first(hook)
+      await prompt(hook, root, rm("dist"), "once")
+      check(`a yes to rm in the project is none to one outside: ${command}`, (await next(hook, { action: "shell", resources: command.split(/ && | \| /) })).effect === "ask" && (await next(hook)).effect === "allow")
+    })
+  await scene("ov", async (hook) => {
+    await first(hook)
+    await prompt(hook, "ov", rm("dist"), "once")
+    const source = { type: "tool", messageID: "m", id: "call_ov" }
+    await hook.ask({ action: "external_directory", resources: ["/srv/shop/*"], source, effect: "allow" }, null)
+    check("… nor to one that runs in a folder outside, which the command does not say", (await next(hook, { ...rm("build"), source })).effect === "ask" && (await next(hook)).effect === "allow")
+  })
+  await scene("os", async (hook) => {
+    await hook.ask(rm("/srv/shop/a"), allow)
+    await prompt(hook, "os", rm("/srv/shop/a"), "once")
+    check("a yes outside stands for the same folder only", (await next(hook, rm("/srv/shop/b"))).effect === "allow" && (await next(hook, rm("/srv/store/b"))).effect === "ask" && (await next(hook, rm("dist"))).effect === "ask")
   })
   await scene("o3", async (hook) => {
     await first(hook)
@@ -569,9 +648,9 @@ console.log("\n## His own answer to a prompt stands for his words in the next ca
     const root = async () => "ses_t"
     await OWN.noteAnswer({ type: "permission.asked", data: { id: "p", ...call } }, root, now + 1)
     await OWN.noteAnswer({ type: "permission.replied", data: { requestID: "p", sessionID: "ses_t", reply: "once" } }, root, now + 2000)
-    check("it lasts two hours", OWN.approvalOf("ses_t", "k", now + 7_000_000) !== undefined && OWN.approvalOf("ses_t", "k", now + 2000 + OWN.APPROVAL_TTL_MS) === undefined)
+    check("it lasts two hours", (await OWN.approvalOf("ses_t", "k", root, now + 7_000_000)) !== undefined && (await OWN.approvalOf("ses_t", "k", root, now + 2000 + OWN.APPROVAL_TTL_MS)) === undefined)
     OWN.resetOwnAnswers()
-    check("… and not past a restart", OWN.approvalOf("ses_t", "k", now + 3000) === undefined)
+    check("… and not past a restart", (await OWN.approvalOf("ses_t", "k", root, now + 3000)) === undefined)
   }
   drop()
 }
@@ -615,11 +694,45 @@ await withHook({ root: "t1" }, async (hook) => {
   check("an order with more after it than the advisor could read is left to him", far.effect === "ask" && /you wrote more after that order/.test(far.message ?? ""), far.message)
   hook.say([order, said(`${"texto largo ".repeat(80)} pero espera, no borres nada`)])
   check("… also when a later message was shown cut short", (await clean(allow)).effect === "ask")
+  hook.say([order, said(`<system-reminder>${"aviso de otro plugin ".repeat(50)}</system-reminder>`)])
+  check("… a plugin's machine notice cut short does not take his order back", (await clean(allow)).effect === "allow")
+  hook.say([order, said(`<pty-notice>${"salida de terminal ".repeat(50)}</pty-notice>`)])
+  check("… nor another machine notice by its own marks, cut short", (await clean(allow)).effect === "allow")
+  hook.say([order, said(`${"nota suya larga ".repeat(60)} <pty-notice> no borres </pty-notice>`)])
+  check("… but a machine mark imitated inside a message that may be his, cut short, still defers", (await clean(allow)).effect === "ask")
+  hook.say([order, said(`${"otra nota larga ".repeat(60)} [search-mode] ${"mas texto ".repeat(20)}`)])
+  check("… and a bracketed machine mark imitated mid-text too", (await clean(allow)).effect === "ask")
   hook.say([order])
   await hook.queue({ sessionID: "ses_t1", messageID: "msg_q", prompt: { text: "no, mejor no" } })
   const queued = await clean(allow)
   check("… one still in the queue is shown too", queued.asked && queued.text.includes("[unmarked] no, mejor no (queued)"), queued)
 })
+console.log("\n## After a restart, the queue is OpenCode's to tell")
+{
+  const order = typed("borra la carpeta build cuando acabes")
+  const allow = { decision: "allow", quote: "borra la carpeta build cuando acabes" }
+  const store = new Map<string, unknown>()
+  const clean = (hook: Hook, answer: Answer) => hook.ask(shell("rm -rf build"), answer)
+  await withHook({ root: "u1" }, async (hook) => {
+    hook.say([order])
+    await clean(hook, allow)
+    check("an allow that rests on his words is kept", !(await clean(hook, null)).asked)
+  }, store)
+  await withHook({ root: "u1" }, async (hook) => {
+    hook.say([order])
+    useInbox(async () => [{ id: "msg_aut_7", type: "user", payload: { text: "x" } }, { id: "msg_s", type: "synthetic" }])
+    check("… past a restart too, with nothing of his in the queue", !(await clean(hook, null)).asked)
+    useInbox(async (_directory, sessionID) => (sessionID === "ses_u1" ? [{ id: "msg_before", type: "user", payload: { text: "espera, no" } }] : []))
+    const waiting = await clean(hook, allow)
+    check("one he sent before the restart and still waits ends it, and the order too", waiting.asked && waiting.effect === "ask", waiting)
+    useInbox(async () => undefined)
+    check("a queue that cannot be read counts as one", (await clean(hook, allow)).effect === "ask")
+    await hook.queue({ sessionID: "ses_u1", messageID: order.id, prompt: { text: "borra la carpeta build cuando acabes" } })
+    check("… unless this process saw his last message come in", (await clean(hook, allow)).effect === "allow")
+  }, store)
+  useInbox(async () => [])
+}
+
 console.log("\n## 2. Grants: none of the advisor's for a call that needs his words")
 {
   const engine = createRiskEngine({ modes: riskModes({}), person: NO_PERSON_RULES, servers: () => [], ownServers: [], tempDir: TMP })

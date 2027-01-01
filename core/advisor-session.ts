@@ -26,6 +26,7 @@ import { ADVISOR_AGENT_ID, advisorPromptFingerprint } from "./advisor-agent.js"
 import { forgetHiddenSession, noteHiddenSessionModel, reconcileToolset, restoreHiddenSessionModel } from "./hidden-agent.js"
 import { pluginLog } from "./plugin-log.js"
 import { userMessageText } from "./message-text.js"
+import { readInbox } from "./inbox.js"
 import { maybeTheirs, whoSaid } from "./person-words.js"
 import { takePendingQueued } from "./queued-prompts.js"
 import { newestPrompt, typedPredicate } from "./typed-ledger.js"
@@ -745,6 +746,9 @@ function eventPredicate(dir: string): EventPredicate {
     isApexDelivered(text, messageTimeMs(message.time), entries)
 }
 
+/** In the place of a queue that could not be read. No message has this ID, so the advisor was shown none. */
+const UNREAD_QUEUE = "(queue not read)"
+
 /** A message that may be the person's. `words`: what he is known to have typed in it, empty when nothing in it counts as his. */
 export interface PersonMessage {
   readonly id: string
@@ -752,23 +756,30 @@ export interface PersonMessage {
 }
 
 /**
- * The messages of the root session that may be the person's, oldest first, with the words known to be his, redacted as the advisor sees them:
- * what its quote is checked against (core/advisor-risk.ts). One still in the queue is the last, with no words: it ends a short answer all
- * the same. Unreadable session: none, so the person is asked.
+ * The messages of the root session, oldest first, but those known to come from apex or an automation, with the words known to be the person's,
+ * redacted as the advisor sees them: what its quote is checked against (core/advisor-risk.ts). One of an unknown sender has no words, and
+ * may still be him taking an order back. Those in the queue are the last, with no words, also the ones from before this start: OpenCode's
+ * inbox has them. Unreadable session: none, so the person is asked.
  */
 export async function personWords(ctx: Plugin.Context, rootID: string, redact?: (text: string) => string, dir: string = registryDirectory()): Promise<PersonMessage[]> {
   try {
+    // The queue first: a message that leaves it meanwhile is then in the context.
+    const queue = await readInbox(ctx.location?.directory ?? process.cwd(), rootID)
     const messages = (await Effect.runPromise(ctx.session.context({ sessionID: rootID as never }))) as readonly ActivityMessageLike[]
     const isEvent = eventPredicate(dir)
     const isTyped = typedPredicate(dir)
     const out = messages.flatMap((message, index): PersonMessage[] => {
       const text = userMessageText(message)
-      if (text === undefined || isEvent(message, text) || !maybeTheirs(message, text)) return []
+      if (text === undefined || isEvent(message, text)) return []
       const words = whoSaid(message, text, isTyped(message)).filter((part) => part.who === "person").map((part) => part.text).join("\n")
       return [{ id: typeof message.id === "string" ? message.id : `#${index}`, words: redact && words !== "" ? redact(words) : words }]
     })
     const newest = newestPrompt(rootID)?.messageID
-    return newest === undefined || messages.some((message) => message.id === newest) ? out : [...out, { id: newest, words: "" }]
+    const waiting = new Set((queue ?? []).filter(({ id, type, payload }) => type === "user" && !isEvent({ id, metadata: payload?.metadata } as ActivityMessageLike, String(payload?.text ?? ""))).map(({ id }) => id))
+    if (newest !== undefined) waiting.add(newest)
+    else if (queue === undefined) waiting.add(UNREAD_QUEUE)
+    for (const { id } of messages) if (typeof id === "string") waiting.delete(id)
+    return [...out, ...[...waiting].map((id) => ({ id, words: "" }))]
   } catch {
     return []
   }
@@ -851,17 +862,22 @@ export async function readConversation(
 
   const isEvent = eventPredicate(registryDirectory())
   const isTyped = typedPredicate(registryDirectory())
-  // Cut short, a message was not shown whole: its end may say no.
+  // Cut short, a message that may be his was not shown whole: its end may say no. One that is machine text by its own marks
+  // (core/person-words.ts) approves nothing in any case, so its ID counts as shown even when cut.
   let whole = true
+  let mayBeHis = false
   const cut = (text: string, max: number): string => {
     const safe = input.redact ? input.redact(text) : text
     if (max !== QUOTED_CLIP && safe.length > max) whole = false
     return clip(safe, max)
   }
-  const render = (message: UserMessageLike, text: string): string =>
-    authoredLines(message, text, isEvent(message, text), isTyped(message), cut, input.messageChars ?? CONVERSATION_MSG_CHARS).lines.join("\n") ||
+  const render = (message: UserMessageLike, text: string): string => {
+    const event = isEvent(message, text)
+    const lines = authoredLines(message, text, event, isTyped(message), cut, input.messageChars ?? CONVERSATION_MSG_CHARS).lines.join("\n")
+    mayBeHis = !event && maybeTheirs(message, text)
     // A file with no text is a message of his too: the advisor sees that there was one.
-    (isEvent(message, text) || !maybeTheirs(message, text) ? "" : "[unmarked] (no text)")
+    return lines || (event ? "" : mayBeHis ? "[unmarked] (no text)" : "[event] (no text)")
+  }
 
   const ordered = messages
     .flatMap((message) => {
@@ -872,7 +888,7 @@ export async function readConversation(
     .map(({ message, text }) => {
       whole = true
       const line = render(message, text)
-      return { id: whole ? message.id : undefined, line }
+      return { id: whole || !mayBeHis ? message.id : undefined, line }
     })
     .filter(({ line }) => line.length > 0)
 
@@ -908,7 +924,7 @@ export async function readConversation(
     const line = `${said} (queued)`
     if (queuedSize + line.length + LINE_OVERHEAD > budget) break
     queuedLines.unshift(line)
-    if (messageID !== undefined && whole) ids.add(messageID)
+    if (messageID !== undefined && (whole || !mayBeHis)) ids.add(messageID)
     queuedSize += line.length + LINE_OVERHEAD
   }
 

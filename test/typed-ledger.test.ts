@@ -5,7 +5,7 @@
  */
 
 import { Effect } from "effect"
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -101,6 +101,8 @@ console.log("\n## The hook never gets in the way of a prompt")
   for (let i = 0; i < 1000; i++) Effect.runSync(hook!({ ...event, messageID: `h${i}`, prompt: { text: "hola ".repeat(200) } }))
   check("it is synchronous and quick, and changes nothing", performance.now() - t < 1000 && (Effect.runSync(hook!(event)), JSON.stringify(event) === before), performance.now() - t)
   check("and it knows the last message that may be his", LEDGER.newestPrompt("ses_h")?.messageID === "h1")
+  const last = (messageID: string, metadata?: Record<string, unknown>) => (LEDGER.notePrompt({ sessionID: "ses_h", messageID, prompt: { text: "x" }, metadata }, Date.now(), TMP), LEDGER.newestPrompt("ses_h")?.messageID)
+  check("… one of an unknown sender included, and none of apex or an automation", last("h2", { somePlugin: 1 }) === "h2" && last("h3", { apexDelivered: "note" }) === "h2" && last("msg_aut_1") === "h2")
   LEDGER.resetTyped()
 }
 
@@ -113,12 +115,52 @@ console.log("\n## The file")
   LEDGER.attestTyped({ instance: "w1", sessionID: "s", ...typedPrint("guarda esto") }, { isPresent: () => true, dir })
   await settle()
   const file = join(dir, LEDGER.TYPED_FILE)
+  const key = join(dir, LEDGER.TYPED_KEY_FILE)
+  check("nothing on disk before the message is seen stored", !existsSync(file) && !existsSync(key))
+  check("nor when it was stored with other words: something was taken out of it", !LEDGER.typedPredicate(dir)({ id: "k1", type: "user", text: "guarda [secret:x]" }) && (await settle(), !existsSync(file)))
+  LEDGER.typedPredicate(dir)({ id: "k1", type: "user", text: "guarda esto" })
+  await settle()
   const raw = readFileSync(file, "utf8")
-  check("private, with no text in it", (statSync(file).mode & 0o777) === 0o600 && raw.includes("k1") && !raw.includes("guarda"), raw)
+  check("private, with no text in it", [file, key].every((path) => (statSync(path).mode & 0o777) === 0o600) && raw.includes("k1") && !raw.includes("guarda"), raw)
+  check("… nor its length, nor the fingerprint that the window sends", Object.keys(JSON.parse(raw)[0]).join() === "id,at,mac" && !raw.includes(typedPrint("guarda esto").hash), raw)
   LEDGER.resetTyped()
   check("after a restart the message is still his", LEDGER.typedPredicate(dir)({ id: "k1", type: "user", text: "guarda esto" }) && !LEDGER.typedPredicate(dir)({ id: "k1", type: "user", text: "borra esto" }))
+  const other = join(TMP, "other")
+  LEDGER.resetTyped()
+  LEDGER.notePrompt({ sessionID: "s", messageID: "k1", prompt: { text: "guarda esto" } }, Date.now(), other)
+  LEDGER.attestTyped({ instance: "w1", sessionID: "s", ...typedPrint("guarda esto") }, { isPresent: () => true, dir: other })
+  LEDGER.typedPredicate(other)({ id: "k1", type: "user", text: "guarda esto" })
+  await settle()
+  check("the same text in another install gives another digest", JSON.parse(readFileSync(join(other, LEDGER.TYPED_FILE), "utf8"))[0].mac !== JSON.parse(raw)[0].mac)
+  LEDGER.resetTyped()
   writeFileSync(file, "{ not json")
   check("a broken file: nothing is typed, and nothing throws", !LEDGER.typedPredicate(dir)({ id: "k1", type: "user", text: "guarda esto" }))
+  LEDGER.resetTyped()
+}
+
+console.log("\n## A credential typed in the box")
+{
+  // An invented value, as apex takes it out of a message before OpenCode stores it (core/cred-capture.ts).
+  const dir = join(TMP, "secret")
+  const typedText = "usa demo=[secret:placeholder-value] en la prueba"
+  const storedText = "usa demo=[secret:demo] en la prueba"
+  LEDGER.notePrompt({ sessionID: "s", messageID: "c1", prompt: { text: typedText } }, Date.now(), dir)
+  check("is not even noted in memory", (LEDGER.attestTyped({ instance: "w1", sessionID: "s", ...typedPrint(typedText) }, { isPresent: () => true, dir }) as { status?: string }).status === "waiting")
+  LEDGER.typedPredicate(dir)({ id: "c1", type: "user", text: storedText })
+  // The redaction takes out what it knows with no mark around it.
+  LEDGER.notePrompt({ sessionID: "s", messageID: "c2", prompt: { text: "usa placeholder-value" } }, Date.now(), dir)
+  LEDGER.attestTyped({ instance: "w1", sessionID: "s", ...typedPrint("usa placeholder-value") }, { isPresent: () => true, dir })
+  check("a message stored without it is not his, and leaves nothing on disk", !LEDGER.typedPredicate(dir)({ id: "c2", type: "user", text: "usa [REDACTED]" }) && (await settle(), !existsSync(dir)))
+  LEDGER.resetTyped()
+  const stored = [{ id: "c3", type: "user", text: "sube la rama" }, { id: "c4", type: "user", text: "usa [REDACTED]" }]
+  const reads: string[] = []
+  const read = async (sessionID: string) => (reads.push(sessionID), stored)
+  for (const [id, text] of [["c3", "sube la rama"], ["c4", "usa placeholder-value"]] as const) {
+    LEDGER.notePrompt({ sessionID: "s", messageID: id, prompt: { text } }, Date.now(), dir, read)
+    LEDGER.attestTyped({ instance: "w1", sessionID: "s", ...typedPrint(text) }, { isPresent: () => true, dir })
+  }
+  await new Promise((done) => setTimeout(done, 650))
+  check("the stored message is looked up in a moment, and kept only when it reads the same", reads.join() === "s,s" && JSON.parse(readFileSync(join(dir, LEDGER.TYPED_FILE), "utf8")).map((entry: { id: string }) => entry.id).join() === "c3")
   LEDGER.resetTyped()
 }
 
@@ -148,6 +190,10 @@ console.log("\n## The window's half")
   check("the text itself never leaves the window", !JSON.stringify(sent).includes("rama"))
   submit()
   check("a text vouches for one send only", last().length === 0)
+  const before = sent.length
+  change("usa demo=[secret:placeholder-value]")
+  submit()
+  check("a text with a credential for apex to take out: nothing leaves the window", sent.length === before)
   change("x")
   submit({})
   check("with no session in the event, the one on view", last().sessionID === "ses_route")
@@ -167,6 +213,61 @@ console.log("\n## Presence, in any project's instance")
   check("shown: a window in front; not a terminal, nor one hidden, nor an old report", shownInWindow("r1") && !shownInWindow("r2") && !shownInWindow("r3") && !shownInWindow("r1", Date.now() + 60_000))
   for (const one of drop) one()
   check("gone with its instance", !windowPresent("w1"))
+}
+
+console.log("\n## Follow-ups in a child session")
+{
+  LEDGER.resetTyped()
+  const presence = createUiPresence()
+  const drop = sharePresence(presence)
+  try {
+    const base = Date.now()
+    note("kid_a0", "You are a subagent spawned by another session.\nrevisa los tests", base, undefined, "kid_a")
+    note("kid_a1", "ahora tambien revisa el build", base + 10, undefined, "kid_a")
+    check("a follow-up in a child session with no window on it does not count as the person's", LEDGER.writtenSince(base).includes("kid_a") === false && LEDGER.newestPrompt("kid_a")?.start === true)
+
+    note("root_b1", "ahora tambien revisa el build", base + 20, undefined, "root_b")
+    check("… a root session keeps today's rule", LEDGER.writtenSince(base).includes("root_b"))
+
+    note("kid_c0", "You are a subagent spawned by another session.\nrevisa los tests", base + 30, undefined, "kid_c")
+    presence.report({ client: "web", instance: "w_kid_c", sessionID: "kid_c", focused: true, activeAt: base + 30 }, base + 30)
+    note("kid_c1", "borra la carpeta build", base + 40, undefined, "kid_c")
+    check("… when a window shows that child, it counts", LEDGER.writtenSince(base).includes("kid_c"))
+
+    note("kid_d0", "You are a subagent spawned by another session.\nrevisa los tests", base + 50, undefined, "kid_d")
+    note("kid_d1", "limpia la carpeta temporal", base + 60, undefined, "kid_d")
+    check("… an unattested one with no window on it does not, even after another session is shown", !LEDGER.writtenSince(base).includes("kid_d"))
+    attest("limpia la carpeta temporal", base + 70, "kid_d")
+    check("… once attested after the fact, it counts", LEDGER.writtenSince(base).includes("kid_d"))
+
+    note("kid_e0", "You are a subagent spawned by another session.\nrevisa los tests", base + 80, undefined, "kid_e")
+    attest("ordena los logs por fecha", base + 85, "kid_e")
+    note("kid_e1", "ordena los logs por fecha", base + 90, undefined, "kid_e")
+    check("… attested before the prompt arrived, it counts from the start", LEDGER.writtenSince(base + 70).includes("kid_e"))
+  } finally {
+    drop()
+    LEDGER.resetTyped()
+  }
+}
+
+console.log("\n## A background look that fails never rejects unhandled")
+{
+  LEDGER.resetTyped()
+  const rejections: unknown[] = []
+  const onReject = (reason: unknown) => void rejections.push(reason)
+  process.on("unhandledRejection", onReject)
+  try {
+    const dir = join(TMP, "look-null")
+    // A reader that resolves to something that is not a list: its `.find` throws inside the timer.
+    const read = (async () => null) as never
+    LEDGER.notePrompt({ sessionID: "s", messageID: "look1", prompt: { text: "sube la rama" } }, Date.now(), dir, read)
+    LEDGER.attestTyped({ instance: "w1", sessionID: "s", ...typedPrint("sube la rama") }, { isPresent: () => true, dir })
+    await new Promise((done) => setTimeout(done, 700))
+    check("nothing is reported as an unhandled rejection", rejections.length === 0, rejections)
+  } finally {
+    process.off("unhandledRejection", onReject)
+    LEDGER.resetTyped()
+  }
 }
 
 console.log("\n## When no window can recognise him, he is told once")

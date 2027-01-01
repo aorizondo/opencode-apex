@@ -10,9 +10,11 @@ export interface TypedPrint {
   readonly hash: string
 }
 
+export const flatText = (text: string): string => text.replace(/\s+/g, " ").trim()
+
 /** cyrb53, by bryc (public domain): 53 bits in hexadecimal. */
 export function typedPrint(text: string): TypedPrint {
-  const flat = text.replace(/\s+/g, " ").trim()
+  const flat = flatText(text)
   let h1 = 0xdeadbeef
   let h2 = 0x41c6ce57
   for (let i = 0; i < flat.length; i++) {
