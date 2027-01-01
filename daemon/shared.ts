@@ -6,7 +6,7 @@
  * plugin porque OpenCode descarga los plugins tras 60 min sin actividad.
  */
 
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, readFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -160,4 +160,18 @@ export function validRouteName(name: string): boolean {
 
 export function randomToken(bytes = 32): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/** The password of an OpenCode server: read on every call, because the service writes a new one when it restarts. */
+export function readPassword(target: ServerTarget): string | null {
+  const source = target.password
+  if (!source) return null
+  if (source.kind === "value") return source.value
+  try {
+    const record = JSON.parse(readFileSync(source.file, "utf8")) as Record<string, unknown>
+    const value = record[source.field]
+    return typeof value === "string" ? value : null
+  } catch {
+    return null
+  }
 }

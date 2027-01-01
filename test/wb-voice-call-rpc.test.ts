@@ -4,8 +4,11 @@
  * interrupted; a window that stops asking hangs the call up. Time is a fake clock.
  * Run: bun test/wb-voice-call-rpc.test.ts
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { Butler, TurnResult } from "../core/voice-call-butler.js"
-import { createCallHandlers, MAX_STEPS, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
+import { callHandlers, createCallHandlers, MAX_STEPS, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
 import type { CallDaemonPort } from "../core/voice-call-client"
 import type { CallSnapshot } from "../core/voice/call"
 
@@ -23,7 +26,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 
 const snap = (phase: CallSnapshot["phase"], extra: Partial<CallSnapshot> = {}): CallSnapshot => ({ phase, muted: false, elapsedMs: 1000, heard: "", said: "", model: "M", ...extra })
 
-function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean; butler?: Butler } = {}) {
+function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean; butler?: Butler; web?: boolean } = {}) {
   let clock = 0
   const posts: Array<{ action: string; body: Record<string, unknown>; spawn: boolean }> = []
   const prompts: Array<{ sessionID: string; directory: string; text: string }> = []
@@ -37,6 +40,7 @@ function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; as
     async post(action, body, spawn) {
       posts.push({ action, body, spawn })
       if (action === "start") return startReply as never
+      if (action === "web") return { ok: true, url: "http://127.0.0.1:1/call/T" } as never
       if (action === "state") {
         const out = { snapshot: snap(phase), delegations: queued }
         queued = []
@@ -64,7 +68,8 @@ function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; as
   }
   if (options.asks) session.waiting = async () => options.asks!()
   const handlers = createCallHandlers({
-    config: () => ({ enabled: options.enabled ?? true, call: { enabled: options.enabled ?? true, model: "openai/m" } }) as never,
+    config: () => ({ enabled: options.enabled ?? true, call: { enabled: options.enabled ?? true, model: "openai/m", ...(options.web ? { web: { enabled: true } } : {}) } }) as never,
+    server: () => ({ baseUrl: "http://127.0.0.1:4096", password: null, updatedAt: 0 }),
     daemon,
     session,
     ...(options.butler ? { butler: () => options.butler! } : {}),
@@ -358,5 +363,57 @@ console.log("2.4.31: heard, and custom tools")
   check("with no butler the session gets it too: the tool and its arguments in the prompt", r.prompts[2]!.text.includes("set_reminder") && r.prompts[2]!.text.includes("leche") && !r.prompts[2]!.text.includes("Transcrito"), r.prompts.map((p) => p.text))
 }
 
+console.log("a call in the browser")
+{
+  const off = rig()
+  check("off: refused, and the status says nothing of it", (await call(off, "call.start", { sessionID: "ses_1", lang: "es", web: true })).code === "web-off" && !("web" in (await call(off, "call.status"))) && off.posts.length === 0)
+  const r = rig({ web: true })
+  check("on: the status says it", (await call(r, "call.status")).web === true)
+  const reply = await call(r, "call.start", { sessionID: "ses_1", directory: "/p", lang: "es", web: true })
+  check("the window that asked gets the link", reply.ok === true && reply.url === "http://127.0.0.1:1/call/T", reply)
+  const post = r.posts.find((p) => p.action === "web")!
+  check("the daemon is told where this OpenCode is, and starts if it was not running", post.spawn && post.body.directory === "/p" && (post.body.server as { baseUrl: string }).baseUrl === "http://127.0.0.1:4096" && !r.posts.some((p) => p.action === "start"), post)
+  check("a second one is refused, without the link", (await call(r, "call.start", { sessionID: "ses_2", lang: "es", web: true })).code === "in-call")
+  check("another window follows the call and never gets the link", !JSON.stringify(await call(r, "call.state")).includes("/call/T"))
+  r.advance(WINDOW_GONE_MS * 3)
+  await settle()
+  check("it goes on when no window asks for it: its page owns it", !r.posts.some((p) => p.action === "stop"))
+  await call(r, "call.stop")
+  check("and the window hangs it up", r.posts.some((p) => p.action === "stop"))
+  const plain = rig({ web: true })
+  check("a call without `web` is the same as before", JSON.stringify(await call(plain, "call.start", { sessionID: "ses_1", directory: "/p", lang: "es" })) === '{"ok":true}' && Object.keys(plain.posts[0]!.body).sort().join() === "context,lang", plain.posts[0])
+  await call(plain, "call.stop")
+}
+
+console.log("the address of this OpenCode")
+{
+  // The live wiring, with a daemon made by hand: what is told to the daemon when `events.server.url` is set.
+  const home = mkdtempSync(join(tmpdir(), "apex-call-server-"))
+  const before = process.env.APEX_DAEMON_HOME
+  process.env.APEX_DAEMON_HOME = home
+  const told: Array<{ baseUrl?: string } | null> = []
+  const fake = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const { pathname } = new URL(request.url)
+      if (pathname === "/v1/health") return Response.json({ version: "999.0.0" })
+      if (!pathname.endsWith("/web")) return Response.json({ ok: true })
+      told.push(((await request.json()) as { server: { baseUrl?: string } | null }).server)
+      return Response.json({ error: "enough", code: "off" })
+    },
+  })
+  writeFileSync(join(home, "daemon.json"), JSON.stringify({ pid: process.pid, port: fake.port, token: "t", version: "999.0.0" }))
+  const config = () => ({ enabled: true, call: { enabled: true, model: "openai/m", mode: "direct", butler: {}, web: { enabled: true } } }) as never
+  const start = (serverUrl?: string) => callHandlers(config, undefined, { serverUrl: () => serverUrl })["call.start"]!({ sessionID: "ses_1", directory: "/p", lang: "es", web: true } as never)
+  await start("http://10.0.0.5:4096")
+  check("the one of `events.server.url` is told to the daemon", told[0]?.baseUrl === "http://10.0.0.5:4096", told)
+  await start()
+  check("not set: what this process finds by itself, here nothing", told.length === 2 && told[1] === null, told)
+  fake.stop(true)
+  if (before === undefined) delete process.env.APEX_DAEMON_HOME
+  else process.env.APEX_DAEMON_HOME = before
+  rmSync(home, { recursive: true, force: true })
+}
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 if (failed > 0) process.exit(1)

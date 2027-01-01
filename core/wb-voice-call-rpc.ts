@@ -3,6 +3,8 @@
  *
  *   - call.status: `{ enabled, available, name?, protocol?, code?, error? }` from the config and the OpenCode config file; no daemon.
  *   - call.start `{ sessionID, directory, lang }`: starts the call in the daemon (audio and socket live there) and a pump here.
+ *     `web: true` (voice.call.web.enabled): the microphone and the speaker are a page in the person's browser; the reply carries its `url`, for
+ *     the window that asked. That page owns the call (daemon/call-web.ts), so a window that stops asking does not end it.
  *   - call.state: the pump's last snapshot, `{ snapshot, active, sessionID }`. A window that stops asking for 15 s hangs the call up.
  *   - call.mute `{ muted }`, call.stop (`{ call }`: only if it is that one).
  *   - call.scope `{ scope, sessionID? }` (2.4.42): the selector of the window during a call: only one session, or all of them. The butler says it.
@@ -31,7 +33,8 @@ import { recentChat } from "./voice/chat.js"
 import { activeSessions, createButler, soft, lastActiveSession, liveButlerServer, type AskMeta, type Butler, type Sent, type TurnResult } from "./voice-call-butler.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
 import { createCreatedWatch, sessionDoneLine, type CreatedWatch } from "./voice-call-created.js"
-import { daemonHome } from "../daemon/shared.js"
+import { daemonHome, type ServerTarget } from "../daemon/shared.js"
+import { serverTarget } from "./daemon-client.js"
 import { resolveServerEndpoint } from "./server-endpoint.js"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -105,6 +108,8 @@ export interface CallRpcDeps {
   readonly consent?: (lang: string) => Consent | null
   /** The redaction engine, for what a voice tool returns. Undefined result: nothing is shown. */
   readonly redact?: (text: string) => string | undefined
+  /** This OpenCode server as the daemon reaches it, to broker a call of the browser. Null: its address is not known. */
+  readonly server?: (directory: string) => ServerTarget | null
   /** For the temporary credential of a call the app makes (default: the global `fetch`). */
   readonly fetch?: typeof fetch
   /** A line for the log: a problem with the person's settings. */
@@ -164,7 +169,7 @@ export interface Running {
   readonly directory: string
   /** The window's language at the start; then the one the person speaks. */
   lang: string
-  /** Started by the shortcut: no window is needed (no hang-up for lack of polls), bounded by HEADLESS_MAX_MS. */
+  /** Started by the shortcut, or made by a page of the browser: no window is needed (no hang-up for lack of polls), bounded by HEADLESS_MAX_MS. */
   readonly headless: boolean
   readonly startedAt: number
   /** Who the voice talks to in this call. */
@@ -394,7 +399,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
   }
 
   /** A call is going (a session id may be empty only with a butler, for a call from the shortcut). Starts the daemon's call and the pump. */
-  async function begin(sessionID: string, directory: string, lang: string, headless: boolean, chosen?: unknown, remote?: { readonly bridge: RemoteBridge; readonly helper: Record<string, unknown>; readonly crossServer: boolean; readonly originServer?: string }): Promise<Reply> {
+  async function begin(sessionID: string, directory: string, lang: string, headless: boolean, chosen?: unknown, remote?: { readonly bridge: RemoteBridge; readonly helper: Record<string, unknown>; readonly crossServer: boolean; readonly originServer?: string }, web = false): Promise<Reply> {
     const cfg = deps.config()?.call
     const mode = modeOf(cfg?.mode, chosen)
     // The voice as an agent, and what it hears right: found before the call starts, each with a short limit so a slow one never delays it.
@@ -408,10 +413,12 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     }
     // A call the Desktop app makes starts in the app's helper, not in the daemon: the window gets what the helper needs.
     const port = remote?.bridge.port ?? deps.daemon
+    let url: string | undefined
     if (!remote) {
-      const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string }>("start", { lang, context }, true)
+      const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string; url?: string }>(web ? "web" : "start", { lang, context, ...(web ? { directory, server: deps.server?.(directory) ?? null } : {}) }, true)
       if (!reply) return fail("daemon", "The apex daemon is not available.")
       if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
+      url = reply.url
     }
     const id = randomUUID()
     const call: Running = { id, session: remote ? appSessionPort(deps.session, remote.bridge, () => remote.crossServer && deps.config()?.call.crossServer !== false) : deps.session, asked: new Map(), port, ...(remote ? { remote: remote.bridge } : {}), sessionID, directory, lang, headless, mode, ...(persona ? { persona } : {}), tools: 0, startedAt: deps.now(), lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false, busy: 0, plans: 0, quietUntil: 0 }
@@ -431,7 +438,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     deps.callTool?.(true)
     void pump(call)
     deps.changed?.()
-    return remote ? { ok: true, call: id, helper: { ...remote.helper, context } } : { ok: true }
+    return remote ? { ok: true, call: id, helper: { ...remote.helper, context } } : { ok: true, ...(url !== undefined ? { url } : {}) }
   }
 
   /**
@@ -507,7 +514,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       const mode = modeOf(cfg.call.mode)
       const resolved = deps.resolve(cfg.call.model)
       // What the window needs to decide how to call: whether the app makes the call, whether it asks first, and whether it greets.
-      const window = { desktop: cfg.call.desktop?.enabled !== false, confirm: cfg.call.confirm === true, greeting: cfg.call.greeting !== false, ...(cfg.call.crossServer !== undefined ? { crossServer: cfg.call.crossServer } : {}), apex: APEX_VERSION, ...SELF }
+      const window = { desktop: cfg.call.desktop?.enabled !== false, confirm: cfg.call.confirm === true, greeting: cfg.call.greeting !== false, ...(cfg.call.crossServer !== undefined ? { crossServer: cfg.call.crossServer } : {}), ...(cfg.call.web?.enabled === true ? { web: true } : {}), apex: APEX_VERSION, ...SELF }
       if (!resolved.ok) return { enabled: true, available: false, mode, ...window, code: resolved.code, error: resolved.error }
       return { enabled: true, available: true, mode, ...window, ...publicTarget(resolved.target) }
     },
@@ -554,13 +561,22 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       return { ...reply, ...(call.butler?.about ? { about: scopeOf(call) } : {}) }
     },
 
-    "call.start": async (input: { sessionID?: string; directory?: string; lang?: string; mode?: string } | undefined) => {
+    "call.start": async (input: { sessionID?: string; directory?: string; lang?: string; mode?: string; web?: boolean } | undefined) => {
       if (!enabled()) return fail("off", "Voice calls are off.")
       const sessionID = typeof input?.sessionID === "string" ? input.sessionID : ""
       if (sessionID === "") return fail("no-session", "Open a session first.")
       if (store.running && !store.running.stopped) return fail("in-call", "A call is already running.")
       const lang = typeof input?.lang === "string" && input.lang !== "" ? input.lang : "en"
-      return begin(sessionID, typeof input?.directory === "string" ? input.directory : "", lang, false, input?.mode)
+      const directory = typeof input?.directory === "string" ? input.directory : ""
+      if (input?.web !== true) return begin(sessionID, directory, lang, false, input?.mode)
+      if (deps.config()?.call.web?.enabled !== true) return fail("web-off", "Calls in the browser are off (voice.call.web.enabled).")
+      if (store.starting) return fail("in-call", "A call is starting.")
+      store.starting = true
+      try {
+        return await begin(sessionID, directory, lang, true, input.mode, undefined, true)
+      } finally {
+        store.starting = false
+      }
     },
 
     /** A window of the app says where it is looking (and answers a shortcut it was asked about, or says goodbye). */
@@ -720,6 +736,8 @@ export interface LiveCallParts {
   readonly redact?: (text: string) => string | undefined
   readonly callTool?: (active: boolean) => void
   readonly announce?: CallRpcDeps["announce"]
+  /** `events.server.url` (global config only): the address of this OpenCode when it is set by hand. */
+  readonly serverUrl?: () => string | undefined
 }
 
 const ROUTE_KEY = Symbol.for("opencode-apex.voice-call.routes")
@@ -793,6 +811,7 @@ export function callHandlers(config?: () => VoiceConfig | null | undefined, chan
     log: (line) => void process.stderr.write(`${line}\n`),
     daemon: callDaemonPort({ version: APEX_VERSION }),
     session: liveSessionPort(),
+    server: (directory) => serverTarget(resolveServerEndpoint({ directory, configUrl: parts.serverUrl?.() })),
     shared: sharedStore(),
     route: sharedRoutes(),
     created: (() => {

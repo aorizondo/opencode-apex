@@ -38,8 +38,10 @@ import {
   vocabularyMessage,
   truncateMessage,
   noteMessage,
+  progressMessages,
   reduce,
   sayMessages,
+  readable,
   snapshotOf,
   tail,
   type CallEvent,
@@ -107,8 +109,15 @@ export interface CallSocket {
 export interface SocketHandlers {
   open(): void
   message(text: string): void
-  /** `denied`: the server refused the upgrade with this HTTP status (429 = busy). */
-  close(info: { code: number; status?: number }): void
+  /** `denied`: the server refused the upgrade with this HTTP status (429 = busy). `error`: the reason in words, when who holds the socket knows it. */
+  close(info: { code: number; status?: number; error?: { readonly code: string; readonly text: string } }): void
+}
+
+/** Where one call goes when it is not this computer's microphone and a socket to the voice server: a page in a browser (daemon/call-web.ts). */
+export interface CallTransport {
+  readonly target: CallTarget
+  audio(): CallAudio
+  socket(handlers: SocketHandlers): CallSocket
 }
 
 export interface CallConfig {
@@ -259,7 +268,9 @@ export interface StateReply {
 }
 
 export interface CallManager {
-  start(request: { lang: string; context?: CallContext; greeting?: string }): Promise<StartReply>
+  start(request: { lang: string; context?: CallContext; greeting?: string; transport?: CallTransport }): Promise<StartReply>
+  /** The snapshot, without draining anything nor counting as a poll. */
+  peek(): CallSnapshot | null
   stop(): void
   mute(muted: boolean): boolean
   state(): StateReply
@@ -282,6 +293,7 @@ export interface CallManager {
 
 interface Call {
   readonly target: CallTarget
+  readonly transport?: CallTransport
   /** The window's language at the start; then the one the person speaks. */
   lang: string
   readonly butler: boolean
@@ -871,7 +883,18 @@ export function createCallManager(deps: CallDeps): CallManager {
         call.responding = true
         call.asked = undefined
         break
+      case "interrupted":
+        flushVoice(call)
+        if (call.playing) {
+          call.audio?.flush()
+          call.playing = false
+        }
+        call.playUntil = 0
+        call.responding = false
+        break
       case "response-done":
+        // No audio passes here in a quiet call: the voice was heard until now.
+        if (call.target.quiet) call.playUntil = deps.now()
         flushVoice(call)
         // A question that ended without a sound (refused, cancelled) was not asked.
         if (call.speaking?.tag === "permission" && !call.soundings.some((s) => s.n === call.responseNo)) call.askCuts.push({ essential: false, ...(call.speaking.ask ? { ask: call.speaking.ask } : {}) })
@@ -886,6 +909,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       case "assistant-text":
         if (event.itemId && call.cutItems.has(event.itemId)) return
         if (event.itemId) call.playback.text(event.itemId, event.text)
+        if (call.target.quiet) call.playUntil = deps.now()
         if (protocol === "openai-live") noteLive(call, event.text)
         else {
           call.responseText += event.text
@@ -946,6 +970,8 @@ export function createCallManager(deps: CallDeps): CallManager {
       case "delegation":
         if (call.seen.has(event.id)) return
         accept(call, event.id, event.request)
+        // The person's turn is over, and this server says nothing else about it: without this a wait line would find them still talking.
+        if (call.target.quiet && call.state.phase === "hearing") call.state = { ...call.state, phase: "thinking" }
         // The words may still be on their way: the state keeps them until the request is released.
         flushOutbox(call)
         return
@@ -1033,6 +1059,8 @@ export function createCallManager(deps: CallDeps): CallManager {
     call.state = reduce(call.state, { kind: "ready" }, deps.now())
     const talking = call.early.filter((pcm) => loud(pcm)).length >= 5
     while (call.early.length > 0) send(call, audioMessage(call.target.protocol, Buffer.concat(call.early.splice(0, 10)).toString("base64")))
+    // The page plays its own tone, and a greeting would come late, over the person's first words.
+    if (call.target.quiet) return void deps.trace?.("listening")
     call.audio?.play(READY_TONE)
     // Whoever is already talking gets an answer, not a greeting over their words.
     if (call.greeting !== undefined) {
@@ -1062,6 +1090,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       return
     }
     const goodbye = (line: string, error: string, code: string): void => {
+      if (call.target.quiet) return hangup(call, error, code)
       call.bye = { at: now, error, code }
       say(call, sayMessages(call.target.protocol, null, line))
     }
@@ -1074,6 +1103,11 @@ export function createCallManager(deps: CallDeps): CallManager {
     const over = "The call ended because nobody was talking."
     // A noise can keep the server "hearing" for ever: past this, hang up without a word.
     if (quiet > silenceMs * 2 + STUCK_MS) return hangup(call, over, "silence")
+    // Nothing can be asked aloud: it hangs up when the last of the questions would have been left without an answer.
+    if (call.target.quiet) {
+      if (free && call.state.phase === "listening" && quiet >= silenceMs * 2 + Math.min(silenceMs, LAST_CHANCE_MS)) hangup(call, over, "silence")
+      return
+    }
     if (!free || call.state.phase !== "listening" || quiet < (call.nudges === 2 ? Math.min(silenceMs, LAST_CHANCE_MS) : silenceMs)) return
     const line = quietLine(call.lang, call.nudges, call.state.muted)
     if (++call.nudges > 2) goodbye(line, over, "silence")
@@ -1083,7 +1117,7 @@ export function createCallManager(deps: CallDeps): CallManager {
   function startAudio(call: Call): void {
     if (call.captured || call.state.phase === "ended") return
     call.captured = true
-    const audio = deps.audio()
+    const audio = call.transport ? call.transport.audio() : deps.audio()
     call.audio = audio
     void deps.config().then((cfg) => {
       if (current !== call) return
@@ -1147,7 +1181,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         const cfg = await deps.config()
         if (!cfg.enabled) return { error: "Voice calls are off (voice.call.enabled).", code: "off" }
         resumeOn = cfg.resumeAfterNoise !== false
-        const resolved = deps.resolve(cfg.model)
+        const resolved: ResolveResult = request.transport ? { ok: true, target: request.transport.target } : deps.resolve(cfg.model)
         if (!resolved.ok) return { error: resolved.error, code: resolved.code }
         const target = resolved.target
         const realtime = target.protocol === "openai-realtime"
@@ -1199,6 +1233,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         }
         const call: Call = {
           target,
+          ...(request.transport ? { transport: request.transport } : {}),
           lang: request.lang,
           butler,
           state: initialState(),
@@ -1269,7 +1304,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         // The microphone opens now, not when the server answers: what is said meanwhile is kept.
         startAudio(call)
         const map = target.protocol === "openai-live" ? mapLive : mapRealtime
-        call.socket = deps.socket(target, {
+        const handlers: SocketHandlers = {
           open() {
             deps.trace?.("open")
             // GPT-Live starts on its first message; Realtime configures after session.created.
@@ -1294,10 +1329,12 @@ export function createCallManager(deps: CallDeps): CallManager {
             if (call.state.phase === "ended") return
             if (call.closing) return finish(call)
             if (info.status === 429 || info.code === 1013) return finish(call, busyText(), "busy")
+            if (info.error) return finish(call, readable({ code: info.error.code, message: info.error.text }), info.error.code)
             const connected = call.ready
             finish(call, connected ? "The call was cut: the voice server closed the connection." : "Could not connect to the voice server (is it running? is it busy?).", connected ? "closed" : "connect")
           },
-        })
+        }
+        call.socket = request.transport ? request.transport.socket(handlers) : deps.socket(target, handlers)
         call.timers.push(
           setTimeout(() => {
             if (current === call && !call.ready) finish(call, "The voice server did not answer in time.", "connect")
@@ -1326,6 +1363,8 @@ export function createCallManager(deps: CallDeps): CallManager {
       }
     },
 
+    peek: () => (current ? snapshot(current) : (last?.snapshot ?? null)),
+
     stop() {
       if (current) hangup(current)
     },
@@ -1343,8 +1382,8 @@ export function createCallManager(deps: CallDeps): CallManager {
       if (!call) return { snapshot: last?.snapshot ?? null, delegations: [] }
       call.lastPoll = deps.now()
       flushOutbox(call)
-      // Heard something that was no words: nobody is thinking about it.
-      if (call.state.phase === "thinking" && !call.responding && deps.now() - call.lastEvent > STALE_TURN_MS) call.state = { ...call.state, phase: "listening" }
+      // Heard something that was no words: nobody is thinking about it. (A quiet call says neither when a turn of the person ends.)
+      if ((call.state.phase === "thinking" || (call.target.quiet && call.state.phase === "hearing")) && !call.responding && deps.now() - call.lastEvent > STALE_TURN_MS) call.state = { ...call.state, phase: "listening" }
       const delegations = call.delegations.splice(0)
       const askCuts = call.askCuts.splice(0)
       return { snapshot: snapshot(call), delegations, ...(askCuts.length > 0 ? { askCuts } : {}) }
@@ -1419,6 +1458,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       const call = current
       if (!call || call.state.phase === "ended") return false
       call.pending.clear()
+      if (call.target.quiet) return hangup(call), true
       call.bye = { at: deps.now() }
       if (line !== "") say(call, sayMessages(call.target.protocol, null, line))
       else hangup(call)
@@ -1430,7 +1470,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       if (!call || !call.seen.has(id) || call.responding || call.outbox.length > 0) return false
       if (call.state.phase !== "listening" && call.state.phase !== "speaking") return false
       if (deps.now() < call.playUntil + 1000) return false
-      say(call, sayMessages(call.target.protocol, id, line), { keep: true })
+      say(call, progressMessages(call.target.protocol, id, line, call.target.quiet), { keep: true })
       return true
     },
   }
